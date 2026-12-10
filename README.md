@@ -11,7 +11,7 @@ times per frame, and the results must reach the renderer every single frame?*
 ```
 bin/bunnymark bench --mode serial  --sprites 100000 --seconds 5
 bin/bunnymark bench --mode ractors --ractors 8 --sprites 100000 --seconds 5
-bin/bunnymark run   --mode ractors --ractors 8 --sprites 20000   # interactive demo (gosu window when installed, terminal otherwise)
+bin/bunnymark run   --mode ractors --ractors 8 --sprites 20000   # interactive demo
 bin/bunnymark render --sprites 5000 --frames 90 --out render/    # PNG frames (nice sprites)
 ```
 
