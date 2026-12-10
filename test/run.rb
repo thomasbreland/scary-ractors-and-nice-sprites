@@ -623,6 +623,359 @@ test "metrics: empty window, single sample, reset, and window eviction" do
   assert m3.frames == 10
 end
 
+# ===========================================================================
+# QA-B: renderer + CLI integration. Carry-over flag from QA-A: Ractor workers
+# own their slices, so world.data stays in spawn state forever — every
+# user-visible frame/status must come from step!/collect snapshots.
+# ===========================================================================
+
+# ---- QA-B helpers -----------------------------------------------------------
+
+def qaB_sprite_png_bytes(w, h, rgba)
+  raw = String.new(encoding: Encoding::BINARY)
+  h.times { raw << 0.chr << (rgba.pack("C*") * w) }
+  PNG_MAGIC +
+    png_chunk("IHDR", [w, h].pack("NN") + [8, 6, 0, 0, 0].pack("C5")) +
+    png_chunk("IDAT", Zlib::Deflate.deflate(raw)) +
+    png_chunk("IEND", "")
+end
+
+# Subprocess CLI runner (real argv/env/exit status; stdin/stdout are pipes,
+# i.e. non-tty). Returns [exitstatus_or_nil, stdout, stderr]; nil status on
+# timeout (child killed).
+def qaB_cli_subprocess(argv, env: {}, timeout: 90)
+  require "rbconfig"
+  out = Tempfile.new("qaB-out")
+  err = Tempfile.new("qaB-err")
+  pid = nil
+  begin
+    pid = Process.spawn(env, RbConfig.ruby, File.expand_path("../bin/bunnymark", __dir__),
+                        *argv, out: out.path, err: err.path, in: File::NULL)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+    st = nil
+    loop do
+      done = Process.waitpid2(pid, Process::WNOHANG)
+      if done
+        st = done.last
+        break
+      end
+      if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+        Process.kill("KILL", pid)
+        Process.waitpid2(pid)
+        return [nil, File.binread(out.path), File.binread(err.path)]
+      end
+      sleep 0.05
+    end
+    [st&.exitstatus, File.binread(out.path), File.binread(err.path)]
+  ensure
+    out.close!
+    err.close!
+  end
+end
+
+def qaB_clean_err?(label, err)
+  raise "#{label}: stderr contains a stack trace: #{err.lines.grep(/\.rb:\d+|from /).first(2).inspect}" if err =~ TRACE
+end
+
+# ---- PNG renderer correctness -----------------------------------------------
+
+test "QA-B: ractor-mode PNG frames track worker state, not spawn-state world.data" do
+  seed = 4242
+  w_r = Bunnymark::World.new(count: 400, width: 320, height: 240, radius: 6.0, seed: seed)
+  w_s = Bunnymark::World.new(count: 400, width: 320, height: 240, radius: 6.0, seed: seed)
+
+  # Frame painted from world.data itself (what a buggy renderer reading the
+  # main-ractor pool would show): frozen spawn state.
+  spawn_bytes = Bunnymark::Render::Png.new(w_r).render([[0, w_r.data.dup, 0]]).to_png_bytes
+
+  strat = Bunnymark::Ractors.new(world: w_r, workers: 3)
+  png = Bunnymark::Render::Png.new(w_r)
+  frames = []
+  2.times { frames << png.render(strat.step!(1.0 / 60, collect: true)).to_png_bytes }
+  strat.close
+
+  raise "frame after 2 ractor steps identical to spawn-state render: sprites frozen (world.data leak)" if frames[0] == spawn_bytes
+  raise "ractor frame 2 identical to frame 1: frames not advancing" if frames[1] == frames[0]
+
+  # world.data itself must stay at spawn state in ractor mode — this is the
+  # invariant that makes snapshot-driven rendering load-bearing.
+  w_check = Bunnymark::World.new(count: 400, width: 320, height: 240, radius: 6.0, seed: seed)
+  raise "world.data mutated in ractor mode (unexpected: workers own slices now)" if w_check.data != w_r.data
+
+  # Serial mode with the same seed and dt sequence renders byte-identical frames.
+  s = Bunnymark::Serial.new(world: w_s)
+  serial_bytes = nil
+  2.times { serial_bytes = Bunnymark::Render::Png.new(w_s).render(s.step!(1.0 / 60, collect: true)).to_png_bytes }
+  raise "ractor and serial renders diverge for identical seed/steps" if frames[1] != serial_bytes
+end
+
+test "QA-B: png renderer blits snapshot positions into the right cell (serial and ractors)" do
+  [false, true].each do |use_ractors|
+    tag = use_ractors ? "ractors" : "serial"
+    w = Bunnymark::World.new(count: 1, width: 200, height: 100, radius: 5.0, seed: 7)
+    w.data[0, 4] = [50.0, 40.0, 600.0, 0.0] # moves exactly 10px in one 1/60 step
+    strat = use_ractors ? Bunnymark::Ractors.new(world: w, workers: 2) : Bunnymark::Serial.new(world: w)
+    png = Bunnymark::Render::Png.new(w)
+    img = Bunnymark::Image.new(png.render(strat.step!(1.0 / 60, collect: true)).to_png_bytes)
+    strat.close
+
+    rgb = w.palette_color(0)
+    got = img.rgba_at(60, 40)[0, 3]
+    # shaded circle: center-ish pixel is within shading falloff of the palette color
+    raise "#{tag}: sprite center missing at (60,40): got #{got}, want ~#{rgb}" unless (got.zip(rgb).all? { |a, b| (a - b).abs <= 40 }) && got.sum > 300
+    bg = Bunnymark::Render::Png::BG
+    raise "#{tag}: stale sprite still drawn at spawn x=50" unless img.rgba_at(50, 40)[0, 3] == bg
+    raise "#{tag}: unexpected ink far from sprite" unless img.rgba_at(150, 50)[0, 3] == bg
+  end
+end
+
+
+test "QA-B: overlapping RGBA custom sprites alpha-composite in draw order" do
+  Dir.mktmpdir do |tmp|
+    File.binwrite(File.join(tmp, "a_half.png"), qaB_sprite_png_bytes(8, 8, [0, 200, 0, 128]))
+    w = Bunnymark::World.new(count: 1, width: 64, height: 64, radius: 6.0, seed: 3)
+    w.data[0, 4] = [32.0, 32.0, 0.0, 0.0]
+    bank = Bunnymark::SpriteBank.build(renderer: :png, sprite: File.join(tmp, "a_half.png"))
+    png = Bunnymark::Render::Png.new(w)
+    png.render([[0, [32.0, 32.0, 0.0, 0.0], 0]], bank: bank)
+    got = Bunnymark::Image.new(png.to_png_bytes).rgba_at(32, 32)[0, 3]
+    # cov=128/255 over BG [16,16,24]: expected (7,108,11) via the blend formula
+    raise "half-alpha blend wrong: #{got}, want ~[7,108,11]" unless got.zip([7, 108, 11]).all? { |a, b| (a - b).abs <= 1 }
+
+    # opaque blue drawn second (sprite idx 1 -> bank slot 1) wins over half-green
+    File.binwrite(File.join(tmp, "b_full.png"), qaB_sprite_png_bytes(8, 8, [0, 0, 255, 255]))
+    w2 = Bunnymark::World.new(count: 2, width: 64, height: 64, radius: 6.0, seed: 3)
+    w2.data[0, 4] = [32.0, 32.0, 0.0, 0.0]
+    w2.data[4, 4] = [32.0, 32.0, 0.0, 0.0]
+    bank2 = Bunnymark::SpriteBank.build(renderer: :png, dir: tmp) # sorted: a_half, b_full
+    png2 = Bunnymark::Render::Png.new(w2)
+    png2.render(Bunnymark::Serial.new(world: w2).step!(0.0), bank: bank2)
+    got2 = Bunnymark::Image.new(png2.to_png_bytes).rgba_at(32, 32)[0, 3]
+    raise "opaque sprite drawn later must win at center: got #{got2}, want [0,0,255]" unless got2 == [0, 0, 255]
+  end
+end
+
+test "QA-B: out-of-bounds snapshot coordinates neither crash nor write outside the framebuffer" do
+  w = Bunnymark::World.new(count: 3, width: 64, height: 48, radius: 6.0, seed: 1)
+  data = [-1000.0, -1000.0, 0.0, 0.0, 1_000_000.0, 1_000_000.0, 0.0, 0.0, -5.0, 1_000_000.0, 0.0, 0.0]
+  png = Bunnymark::Render::Png.new(w)
+  png.render([[0, data, 0]]) # procedural circles
+  img = Bunnymark::Image.new(png.to_png_bytes)
+  bg = Bunnymark::Render::Png::BG
+  all_bg = (0...64).all? { |x| (0...48).all? { |y| img.rgba_at(x, y)[0, 3] == bg } }
+  raise "far-offscreen sprites left pixels in the frame" unless all_bg
+
+  Dir.mktmpdir do |tmp|
+    sp = File.join(tmp, "sq.png")
+    File.binwrite(sp, qaB_sprite_png_bytes(8, 8, [200, 200, 200, 255]))
+    bank = Bunnymark::SpriteBank.build(renderer: :png, sprite: sp)
+    png2 = Bunnymark::Render::Png.new(w)
+    png2.render([[0, data, 0]], bank: bank) # custom sprite path
+    img2 = Bunnymark::Image.new(png2.to_png_bytes)
+    all_bg2 = (0...64).all? { |x| (0...48).all? { |y| img2.rgba_at(x, y)[0, 3] == bg } }
+    raise "far-offscreen custom sprites left pixels in the frame" unless all_bg2
+  end
+end
+
+test "QA-B: render names frame_XXXX.png, mkdir -p nested --out, output decodes at world size, seed is deterministic" do
+  Dir.mktmpdir do |tmp|
+    out1 = File.join(tmp, "deep", "nested", "f1")
+    base = ["render", "--frames", "3", "--sprites", "60", "--size", "96x64", "--seed", "11",
+            "--mode", "ractors", "--ractors", "2"]
+    rc, raised, _o, err = cli_capture(base + ["--out", out1])
+    raise "render raised #{raised.class}: #{raised.message}" if raised
+    raise "render rc=#{rc} err=#{err}" unless rc == 0
+    names = Dir.children(out1).sort
+    raise "unexpected frame names: #{names.inspect}" unless names == ["frame_0000.png", "frame_0001.png", "frame_0002.png"]
+    img = Bunnymark::Image.load(File.join(out1, "frame_0002.png"))
+    raise "decoded #{img.width}x#{img.height}, want 96x64" unless img.width == 96 && img.height == 64
+
+    out2 = File.join(tmp, "f2")
+    rc2, _r2, _o2, _e2 = cli_capture(base + ["--out", out2])
+    raise "second render rc=#{rc2}" unless rc2 == 0
+    a = File.binread(File.join(out1, "frame_0002.png"))
+    b = File.binread(File.join(out2, "frame_0002.png"))
+    raise "same seed produced different pixels — render not deterministic" unless a == b
+  end
+end
+
+test "QA-B: opaque custom sprite fills every pixel whose center lies in its 2r box; edge is exclusive" do
+  Dir.mktmpdir do |tmp|
+    sp = File.join(tmp, "square.png")
+    File.binwrite(sp, qaB_sprite_png_bytes(8, 8, [220, 40, 40, 255]))
+    w = Bunnymark::World.new(count: 1, width: 64, height: 64, radius: 6.0, seed: 3)
+    w.data[0, 4] = [32.0, 32.0, 0.0, 0.0] # box spans world [26.0, 38.0)
+    bank = Bunnymark::SpriteBank.build(renderer: :png, sprite: sp)
+    png = Bunnymark::Render::Png.new(w)
+    png.render(Bunnymark::Serial.new(world: w).step!(0.0), bank: bank)
+    img = Bunnymark::Image.new(png.to_png_bytes)
+
+    # Pixel-center sampling: pixel x is covered iff x + 0.5 in [left, left + 2r).
+    # For this placement that is columns/rows 26..37 — every source row/col of
+    # the 8px sprite must be represented (no clipping) inside that span.
+    missing = []
+    (26..37).each { |y| (26..37).each { |x| missing << [x, y] unless img.rgba_at(x, y)[0, 3] == [220, 40, 40] } }
+    raise "opaque sprite clipped inside its own box: #{missing.size} bg pixels (first #{missing.first(2).inspect})" unless missing.empty?
+
+    # Right/bottom box edge is exclusive: pixel 38's center (38.5) is outside the box.
+    raise "edge pixel 38 should stay background (exclusive right edge)" unless img.rgba_at(38, 30)[0, 3] == Bunnymark::Render::Png::BG
+    raise "edge pixel row 38 should stay background (exclusive bottom edge)" unless img.rgba_at(30, 38)[0, 3] == Bunnymark::Render::Png::BG
+  end
+end
+
+test "QA-B: --sprites-dir bank smaller than sprite count maps round-robin (idx >= bank size)" do
+  Dir.mktmpdir do |tmp|
+    colors = [[200, 40, 0], [0, 40, 200], [40, 200, 40]]
+    colors.each_with_index do |c, i|
+      File.binwrite(File.join(tmp, format("s%d.png", i)), qaB_sprite_png_bytes(8, 8, c + [255]))
+    end
+    w = Bunnymark::World.new(count: 5, width: 64, height: 48, radius: 6.0, seed: 9)
+    # pin every sprite with zero velocity: corners + center; center sprite is idx 4
+    w.data[0, 4] = [8.0, 8.0, 0.0, 0.0]
+    w.data[4, 4] = [8.0, 40.0, 0.0, 0.0]
+    w.data[8, 4] = [56.0, 8.0, 0.0, 0.0]
+    w.data[12, 4] = [56.0, 40.0, 0.0, 0.0]
+    w.data[16, 4] = [32.0, 24.0, 0.0, 0.0]
+    bank = Bunnymark::SpriteBank.build(renderer: :png, dir: tmp) # 3 entries, 5 sprites
+    png = Bunnymark::Render::Png.new(w)
+    png.render(Bunnymark::Serial.new(world: w).step!(0.0), bank: bank)
+    img = Bunnymark::Image.new(png.to_png_bytes)
+    got = img.rgba_at(32, 24)[0, 3]
+    want = colors[4 % 3] # sprite 4 -> slot 1 (sorted s0,s1,s2)
+    raise "sprite idx 4 with bank size 3 should use slot 1 #{want.inspect}, got #{got.inspect}" unless got == want
+  end
+end
+
+# ---- Terminal renderer --------------------------------------------------------
+
+test "QA-B: terminal build_frame is headless-sane: clear+home, block cell placement, resets, status" do
+  w = Bunnymark::World.new(count: 1, width: 100, height: 50, radius: 2.0, seed: 5)
+  w.data[0, 4] = [25.0, 13.0, 0.0, 0.0]
+  r = Bunnymark::Render::Terminal.new(cols: 10, rows: 5) # -> grid 10x4 + status row
+  frame = r.build_frame([[0, w.data.dup, 0]], w, "STAT-LINE")
+  T = Bunnymark::Render::Terminal
+  raise "frame must start with clear+home" unless frame.start_with?(T::CLEAR + T::HOME)
+  raise "frame must end with the status line" unless frame.end_with?("STAT-LINE")
+  lines = frame.split("\n")
+  raise "expected 4 grid rows, got #{lines.size - 1}" unless lines.size == 5 # 4 rows + status segment
+  row1 = lines[1]
+  ci = w.color_index(0)
+  pal = Bunnymark::World::PALETTE[ci]
+  raise "row 1 missing palette bg escape at colored cell: #{row1.inspect}" unless row1.include?("\e[48;2;#{pal[0]};#{pal[1]};#{pal[2]}m")
+  raise "row 1 block count wrong: #{row1.inspect}" unless row1.scan(T::BLOCK).size == 1
+  raise "frame block count wrong" unless frame.scan(T::BLOCK).size == 1
+  raise "frame missing trailing reset on every row" unless lines[0, 4].all? { |l| l.end_with?(T::RESET) }
+  raise "frame must contain at least rows+1 resets (balanced sgr)" unless frame.scan(T::RESET).size >= 5
+
+  # out-of-bounds sprite draws nothing
+  frame2 = r.build_frame([[0, [-50.0, -50.0, 0.0, 0.0], 0]], w, "EMPTY")
+  raise "offscreen sprite produced ink" if frame2.include?(T::BLOCK)
+end
+
+test "QA-B: non-tty headless `run` (terminal) exits 0, no raw-mode crash, status shows fps > 0" do
+  rc, raised, out, err = cli_capture(["run", "--renderer", "terminal", "--frames", "3",
+                                      "--sprites", "80", "--size", "200x120", "--fps", "60",
+                                      "--mode", "ractors", "--ractors", "2"])
+  raise "headless run raised #{raised.class}: #{raised.message}" if raised
+  raise "headless run rc=#{rc} err=#{err}" unless rc == 0
+  qaB_clean_err?("headless run", err)
+  raise "no terminal frame output" unless out.include?("bunnymark |") && out.include?("80 sprites")
+  fps = out.scan(/(\d+(?:\.\d+)?) fps/).map { |m| m[0].to_f }.max
+  raise "status line never reported nonzero fps: #{out[-120..].inspect}" unless fps && fps > 0
+end
+
+# ---- CLI: display fallback + --out edge ---------------------------------------
+
+
+
+# ---- CLI matrix ---------------------------------------------------------------
+
+test "QA-B: bench prints parseable rows with positive steps/s (collect and --no-collect, ractor and serial)" do
+  [["--mode", "ractors", "--ractors", "2"], [], ["--mode", "serial"], ["--mode", "serial", "--no-collect"]].each do |extra|
+    rc, raised, out, err = cli_capture(["bench", "--sprites", "300", "--seconds", "0.2",
+                                        "--size", "160x120"] + extra)
+    label = extra.inspect
+    raise "bench #{label} raised #{raised.class}" if raised
+    raise "bench #{label} rc=#{rc} err=#{err}" unless rc == 0
+    lines = out.split("\n").reject(&:empty?)
+    raise "bench #{label}: missing banner: #{lines.first.inspect}" unless lines[0].start_with?("bunnymark bench")
+    raise "bench #{label}: missing header" unless lines[1].include?("sprites") && lines[1].include?("steps/s")
+    rows = lines[2..]
+    raise "bench #{label}: expected 1 data row, got #{rows.size}" unless rows.size == 1
+    cols = rows[0].split
+    raise "bench #{label}: sprites col mismatch: #{cols[0].inspect}" unless cols[0] == "300"
+    sps = cols[4].to_f
+    ups = cols[5].to_f
+    raise "bench #{label}: steps/s not positive: #{cols[4].inspect}" unless sps > 0
+    raise "bench #{label}: updates/s not positive: #{cols[5].inspect}" unless ups > 0
+  end
+end
+
+test "QA-B: bench --ramp prints one row per RAMPSIZES entry, in order" do
+  rc, raised, out, err = cli_capture(["bench", "--ramp", "--seconds", "0.15", "--size", "96x64", "--ractors", "2"])
+  raise "ramp raised #{raised.class}" if raised
+  raise "ramp rc=#{rc} err=#{err}" unless rc == 0
+  rows = out.split("\n").reject(&:empty?)[2..]
+  raise "ramp rows #{rows.size}, want #{Bunnymark::Cli::RAMPSIZES.size}" unless rows.size == Bunnymark::Cli::RAMPSIZES.size
+  rows.each_with_index do |row, i|
+    got = row.split[0].to_i
+    raise "ramp row #{i}: #{got}, want #{Bunnymark::Cli::RAMPSIZES[i]}" unless got == Bunnymark::Cli::RAMPSIZES[i]
+  end
+end
+
+test "QA-B: worker-count edges --ractors 1 and 64 exit 0; undocumented --workers is rejected cleanly" do
+  rc, raised, _o, err = cli_capture(["bench", "--ractors", "1", "--sprites", "50", "--seconds", "0.15", "--size", "96x64"])
+  raise "--ractors 1 raised #{raised.class}" if raised
+  raise "--ractors 1 rc=#{rc}" unless rc == 0
+
+  rc, raised, _o, err = cli_capture(["bench", "--ractors", "64", "--sprites", "50", "--seconds", "0.15", "--size", "96x64"])
+  raise "--ractors 64 raised #{raised.class}: #{raised.message}" if raised
+  raise "--ractors 64 rc=#{rc} err=#{err}" unless rc == 0
+
+  # --workers is NOT a flag of this CLI (docs/usage spell it --ractors). Matrix
+  # item pinned the contract: unknown flags must fail fast, one line, no trace.
+  assert_clean_cli_failure("--workers", ["bench", "--workers", "1", "--sprites", "4", "--seconds", "0.1"], "invalid option")
+end
+
+test "QA-B: radius/size interaction — small radius, big radius in a tiny-but-valid world, clean reject when too small" do
+  rc, raised, _o, err = cli_capture(["bench", "--radius", "2", "--sprites", "50", "--seconds", "0.15", "--size", "96x64"])
+  raise "--radius 2 raised #{raised.class}" if raised
+  raise "--radius 2 rc=#{rc}" unless rc == 0
+
+  rc, raised, _o, err = cli_capture(["bench", "--radius", "40", "--sprites", "50", "--seconds", "0.15", "--size", "100x100"])
+  raise "--radius 40 in 100x100 raised #{raised.class}: #{raised.message}" if raised
+  raise "--radius 40 in 100x100 rc=#{rc} err=#{err}" unless rc == 0
+
+  assert_clean_cli_failure("--radius 40 in 80x80",
+                           ["bench", "--radius", "40", "--sprites", "50", "--seconds", "0.1", "--size", "80x80"],
+                           "too small")
+end
+
+test "QA-B: --sprite and --sprites-dir flow through render end-to-end (subprocess, exit 0, decodable PNGs)" do
+  Dir.mktmpdir do |tmp|
+    sp = File.join(tmp, "one.png")
+    File.binwrite(sp, qaB_sprite_png_bytes(16, 16, [10, 220, 90, 255]))
+    dir = File.join(tmp, "dir"); Dir.mkdir(dir)
+    2.times { |i| File.binwrite(File.join(dir, "s#{i}.png"), qaB_sprite_png_bytes(16, 16, [220, 10, 10 + i, 255])) }
+
+    o1 = File.join(tmp, "r1")
+    rc, out, err = qaB_cli_subprocess(["render", "--sprite", sp, "--frames", "2", "--sprites", "30",
+                                       "--size", "128x96", "--out", o1])
+    raise "render --sprite rc=#{rc} err=#{err[0, 400]}" unless rc == 0
+    qaB_clean_err?("render --sprite", err)
+    img = Bunnymark::Image.load(File.join(o1, "frame_0001.png"))
+    raise "--sprite frame wrong size #{img.width}x#{img.height}" unless img.width == 128 && img.height == 96
+
+    o2 = File.join(tmp, "r2")
+    rc, _out, err = qaB_cli_subprocess(["render", "--sprites-dir", dir, "--frames", "2", "--sprites", "30",
+                                        "--size", "128x96", "--out", o2])
+    raise "render --sprites-dir rc=#{rc} err=#{err[0, 400]}" unless rc == 0
+    qaB_clean_err?("render --sprites-dir", err)
+    raise "missing frames" unless Dir.children(o2).sort == ["frame_0000.png", "frame_0001.png"]
+  end
+end
+
+
 puts
 if $failures.empty?
   puts "#{$passed} passed, 0 failed"
