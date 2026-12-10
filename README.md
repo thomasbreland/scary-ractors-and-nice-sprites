@@ -173,12 +173,13 @@ Honest edges of today's implementation, so nobody rediscovers them as bugs:
   enough); on a smaller host this OOMs. Physics-only is the scalable path:
   `bench --no-collect`, or collect at a much lower rate than you simulate.
   Data: the QA re-measurement and Big-N sections of BENCHMARKS.md.
-- **The `--ractors 8` default is conservative on high-core hosts.** The
-  2026-12-10 sweep (BENCHMARKS.md) shows 16 workers the stability sweet spot
-  on a noisy box and 32 workers reaching ~2.2x the throughput of 8 at 200k
-  sprites (19.4M → 41.7M updates/s). Defaulting to 8 is a deliberate design
-  call — fast startup, laptop-friendly — not an oversight. Pass `--ractors`
-  explicitly on big machines.
+- **The worker default scales with the machine** (Thomas's call, 2026-12-10):
+  `--ractors` defaults to one ractor per logical core (`Etc.nprocessors`),
+  clamped to the sprite count; an explicit `--ractors N` always wins and
+  `N < 1` is rejected. The 2026-12-10 sweep (BENCHMARKS.md) measured
+  monotonic scaling up to 32 workers on this 32-core box; note that spawning
+  many ractors adds ~1-2 s of startup on very large hosts, so tiny ad-hoc
+  runs may still prefer an explicit small `N`.
 - **Custom sprites have two latent rough edges** (found in QA-B): sprite
   scaling uses the image *width* for both axes, so non-square sprites render
   squashed to a square footprint; and `Render::Png` resets its RGB buffer but

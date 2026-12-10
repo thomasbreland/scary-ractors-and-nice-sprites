@@ -88,10 +88,12 @@ Findings:
 - **1 ractor is strictly worse than serial** (extra messaging, zero parallelism):
   ~6% overhead measured directly (`step!` micro-benchmark, 30.1 vs 28.3 ms).
   `--ractors 1` exists for edge testing, not speed.
-- **The CLI default `--ractors 8` is sane but conservative on 32 cores**: at
-  200k sprites it leaves ~2.2x throughput on the table vs 32 workers
-  (19.4M -> 41.7M). 16 is the stability sweet spot on this noisy box; 32 wins
-  raw throughput and stays flat, but spawning 32 ractors adds ~1-2 s to startup.
+- **The old CLI default `--ractors 8` was conservative on 32 cores**: at
+  200k sprites it left ~2.2x throughput on the table vs 32 workers
+  (19.4M -> 41.7M). The default now scales with logical cores (Thomas's call,
+  2026-12-10, `Etc.nprocessors`); 16 remains the stability sweet spot on this
+  noisy box, 32 wins raw throughput and stays flat, but spawning 32 ractors
+  adds ~1-2 s to startup.
 - Serial and 1-2 worker configs swing 2-3x between windows; >= 4 workers,
   and especially >= 8, are remarkably flat. Under contention, ractors mode is
   not only faster, it is *steadier* (each slice is small enough to stay
