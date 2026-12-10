@@ -1,0 +1,107 @@
+# scary-ractors-and-nice-sprites
+
+A [bunnymark](https://github.com/rebuilt/dragonruby-bunnymark)-style sprite stress
+benchmark in **plain Ruby** — no gems, no native extensions, no embedded runtime —
+with the update loop parallelized across **Ractors**.
+
+The question this repo asks: *can Ruby's Ractors actually pull their weight in a
+game-style frame loop, where the work is tiny per sprite, repeated thousands of
+times per frame, and the results must reach the renderer every single frame?*
+
+```
+bin/bunnymark bench --mode serial  --sprites 100000 --seconds 5
+bin/bunnymark bench --mode ractors --ractors 8 --sprites 100000 --seconds 5
+bin/bunnymark run   --mode ractors --ractors 8 --sprites 20000   # interactive terminal
+bin/bunnymark render --sprites 5000 --frames 90 --out render/    # PNG frames (nice sprites)
+```
+
+## What bunnymark is
+
+Bunnymark is a well-known sprite-stress benchmark concept: spawn as many small
+sprites as you can, give each a random velocity, bounce them off the window
+edges, draw them all every frame, and watch FPS fall as the count climbs. This
+repository is an **independent implementation** of that concept. It is not
+derived from, and shares no code with, any specific bunnymark port (including
+the DragonRuby one that inspired it). See LICENSE for this repo's terms.
+
+## Layout
+
+```
+bin/bunnymark            CLI: bench | run | render
+lib/bunnymark.rb         entry point
+lib/bunnymark/world.rb   sprite data, spawning, bounds, palettes
+lib/bunnymark/serial.rb  single-threaded update strategy (baseline)
+lib/bunnymark/ractors.rb N worker ractors owning sprite slices
+lib/bunnymark/metrics.rb frame-time sampling, FPS/throughput windows
+lib/bunnymark/render/terminal.rb  ANSI truecolor renderer (zero deps)
+lib/bunnymark/render/png.rb       pure-Ruby software rasterizer -> PNG
+lib/bunnymark/cli.rb     argument parsing + modes
+test/                    micro test harness (no gems, `ruby test/run.rb`)
+```
+
+## The Ractor design
+
+Ractors cannot share mutable state, so sprites are **owned**, not shared:
+
+1. The sprite pool is one flat `Array` of Floats: `[x, y, vx, vy, x, y, ...]`.
+   Flat beats object-per-sprite — no per-sprite allocation, no GC churn, and
+   slices transfer cleanly.
+2. At startup the pool is cut into N contiguous slices, each marshalled once
+   into a worker Ractor. The worker owns its slice for the life of the run.
+3. Every frame the main thread sends `{dt:, collect:}` to each worker's
+   ractor mailbox. The worker updates its slice **in place** (zero message
+   traffic for the physics itself) and, when `collect` is set, mails a
+   snapshot of its slice back to the main ractor. Ractor messaging copies, so
+   the snapshot is a marshal — that cost is measured, not hidden.
+
+   Messaging uses Ruby 4.1's built-in ractor ports (`Ractor.receive` /
+   `Ractor.main <<`): as of 4.1-preview2 `Thread::Queue` is no longer
+   transferable into ractors, so the queue-passing pattern of older Ruby is
+   gone — the mailbox model replaced it. Snapshots carry an id, so fan-in
+   order doesn't matter.
+4. The main thread drains snapshots and hands them to the renderer.
+
+The honest takeaway this repo exists to measure: Ractor physics parallelizes
+across cores with no GVL contention, but the per-frame snapshot copy is a real
+tax. Small sprite counts + many ractors can lose to serial pure messaging
+overhead; large counts are where parallelism wins. `bench` prints the curve.
+
+## Rendering
+
+- `run` — interactive terminal renderer (ANSI truecolor, one write per frame,
+  per-cell escape caching). Works over SSH, zero dependencies. Sprite count in
+  the status bar is the *simulated* count; the terminal draws what fits.
+- `render` — software rasterizer (stdlib `zlib` only) writing PNG frames with
+  shaded, antialiased circles. Assemble a GIF with:
+  `ffmpeg -framerate 30 -i render/frame_%04d.png render/bunnies.gif`
+
+A windowed renderer (Gosu/SDL) is a natural next step; the simulation core is
+renderer-agnostic on purpose.
+
+## Requirements
+
+- Ruby **4.1.0-preview2** (pinned in `.ruby-version` / `mise.toml`). The 4.1
+  preview line is where the recent Ractor work lands; anything 3.2+ will run
+  the code, you just lose whatever the preview improved.
+- No gems. `zlib` (PNG), `io/console` (terminal size) are stdlib/bundled.
+
+```sh
+mise trust && mise install     # or: rbenv/asdf install ruby 4.1.0-preview2
+ruby test/run.rb               # tests
+```
+
+## Benchmarks
+
+32-core host, Ruby 4.1.0-preview2, 3 s runs, snapshot marshalling included:
+
+- 100k sprites: serial 9.1M updates/s → 8 ractors 38.2M → 32 ractors 67.8M
+- 500k sprites: serial 9.0M → 32 ractors 63.2M (7.7 ms p50 step — inside a
+  60 fps frame; serial needs 55 ms)
+- physics alone (no snapshot collect): 32 ractors reach 108M updates/s
+
+Full tables, p50/p95 latencies and the dispatch-tax analysis: BENCHMARKS.md.
+
+## License
+
+MIT — see LICENSE. Bunnymark-the-concept credit goes to its original authors;
+this code is an independent exercise in Ractors and plain Ruby.

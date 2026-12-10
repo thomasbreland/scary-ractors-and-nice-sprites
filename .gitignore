@@ -1,0 +1,6 @@
+/render/
+*.png
+*.gif
+.openclaw/
+tmp/
+.DS_Store
