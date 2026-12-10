@@ -512,6 +512,83 @@ test "physics: one-step wall tunneling is clamped back inside (serial and ractor
   end
 end
 
+require "tmpdir"
+require "stringio"
+
+# Run the CLI in-process: capture exit code, any escaping exception, and both
+# output streams (including Ruby warnings routed through $stderr).
+def cli_capture(argv)
+  out = StringIO.new
+  err = StringIO.new
+  old_out, old_err = $stdout, $stderr
+  $stdout, $stderr = out, err
+  rc = nil
+  raised = nil
+  begin
+    rc = Bunnymark::Cli.new(argv.dup).run
+  rescue Exception => e # rubocop:disable Lint/RescueException
+    raised = e
+  ensure
+    $stdout, $stderr = old_out, old_err
+  end
+  [rc, raised, out.string, err.string]
+end
+
+TRACE = /\.rb:\d+:(in|warning)|\n\t?from / # any backtrace / warning line
+
+def assert_clean_cli_failure(label, argv, msg_substring)
+  rc, raised, _out, err = cli_capture(argv)
+  raise "#{label}: raised #{raised.class}: #{raised.message} (stack-trace leak)" if raised
+  raise "#{label}: expected nonzero exit, got #{rc}" if rc.nil? || rc.zero?
+  raise "#{label}: stderr missing #{msg_substring.inspect}: #{err.inspect}" unless err.include?(msg_substring)
+  raise "#{label}: stderr contains a stack trace: #{err.inspect}" if err =~ TRACE
+end
+
+test "cli: --help and unknown command behave" do
+  rc, raised, out, _err = cli_capture(["--help"])
+  raise "--help raised #{raised.class}" if raised
+  raise "--help must exit 0, got #{rc}" unless rc == 0
+  raise "--help missing usage" unless out.include?("usage:")
+
+  rc, raised, _o, err = cli_capture([])
+  raise "no-args raised #{raised.class}" if raised
+  raise "no-args must exit 0, got #{rc}" unless rc == 0
+
+  rc, raised, _o, err = cli_capture(["frobnicate"])
+  raise "unknown raised #{raised.class}" if raised
+  raise "unknown command must exit nonzero, got #{rc}" if rc.nil? || rc.zero?
+  raise "unknown command message missing" unless err.include?("unknown command")
+  raise "unknown command leaked trace" if err =~ TRACE
+end
+
+test "cli: bad arguments give clean errors, nonzero exit, no stack-trace spam" do
+  Dir.mktmpdir do |tmp|
+    empty_dir = File.join(tmp, "empty")
+    Dir.mkdir(empty_dir)
+    out_dir = File.join(tmp, "out")
+    assert_clean_cli_failure("bench --sprites 0",
+                             ["bench", "--sprites", "0"], "--sprites")
+    assert_clean_cli_failure("bench --sprites -100",
+                             ["bench", "--sprites", "-100"], "--sprites")
+    assert_clean_cli_failure("bench --sprites abc",
+                             ["bench", "--sprites", "abc"], "argument")
+    assert_clean_cli_failure("bench --mode bogus",
+                             ["bench", "--mode", "bogus"], "--mode")
+    assert_clean_cli_failure("run --renderer bogus",
+                             ["run", "--renderer", "bogus", "--sprites", "4", "--frames", "1"],
+                             "--renderer")
+    assert_clean_cli_failure("bench --size wide",
+                             ["bench", "--size", "wide", "--sprites", "4"], "--size")
+    assert_clean_cli_failure("render --sprite missing",
+                             ["render", "--sprite", "/nonexistent/nope.png", "--out", out_dir, "--sprites", "4", "--frames", "1"],
+                             "sprite")
+    assert_clean_cli_failure("render --sprites-dir empty",
+                             ["render", "--sprites-dir", empty_dir, "--out", out_dir, "--sprites", "4", "--frames", "1"],
+                             "png")
+    raise "--out dir should not be created when args are invalid" if File.exist?(out_dir)
+  end
+end
+
 test "metrics: empty window, single sample, reset, and window eviction" do
   m = Bunnymark::Metrics.new
   assert m.p50 == 0.0, "empty p50 must be 0.0, got #{m.p50}"

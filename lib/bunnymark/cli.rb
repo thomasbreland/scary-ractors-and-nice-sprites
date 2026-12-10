@@ -36,6 +36,11 @@ module Bunnymark
         warn "unknown command: #{command}\n\n#{usage}"
         1
       end
+    rescue OptionParser::ParseError, ArgumentError => e
+      # Bad user input is expected and must exit nonzero with a one-line
+      # message, never a Ruby backtrace.
+      warn "error: #{e.message}"
+      1
     end
 
     private
@@ -82,7 +87,10 @@ module Bunnymark
         o.on("--[no-]collect") { |v| @opts[:collect] = v }
         o.on("--frames N", Integer) { |v| @opts[:frames] = v }
         o.on("--out DIR", String) { |v| @opts[:out] = v }
-        o.on("--size WxH", String) { |v| w, h = v.split("x").map(&:to_i) }
+        o.on("--size WxH", String) do |v|
+          @opts[:size] = v
+          w, h = v.split("x").map(&:to_i)
+        end
         o.on("--fps N", Integer) { |v| @opts[:fps] = v }
         o.on("--renderer NAME", String) { |v| @opts[:renderer] = v.to_sym }
         o.on("--sprite PATH", String) { |v| @opts[:sprite] = v }
@@ -92,6 +100,40 @@ module Bunnymark
       end.parse!(@argv)
       @opts[:width] = w
       @opts[:height] = h
+      validate!
+    end
+
+    # Reject nonsensical options before any world is spawned, ractors created,
+    # or output directory made. Every failure raises ArgumentError (caught by
+    # run's rescue) with the offending flag in the message.
+    def validate!
+      o = @opts
+      raise ArgumentError, "--sprites must be >= 1 (got #{o[:sprites]})" if o[:sprites] < 1
+      raise ArgumentError, "--frames must be >= 1 (got #{o[:frames]})" if o[:frames] < 1
+      raise ArgumentError, "--fps must be >= 1 (got #{o[:fps]})" if o[:fps] < 1
+      raise ArgumentError, "--seconds must be > 0 (got #{o[:seconds]})" if o[:seconds] <= 0
+      raise ArgumentError, "--radius must be > 0 (got #{o[:radius]})" if o[:radius] <= 0
+      unless o[:width].is_a?(Integer) && o[:height].is_a?(Integer) &&
+             o[:width] >= 1 && o[:height] >= 1
+        raise ArgumentError, "--size must be positive WxH, e.g. 1600x900 (got #{o[:size]})"
+      end
+      unless o[:width] > 2 * o[:radius] && o[:height] > 2 * o[:radius]
+        raise ArgumentError,
+              "--size #{o[:width]}x#{o[:height]} too small for --radius #{o[:radius]} (need > #{2 * o[:radius]} on each axis)"
+      end
+      unless %w[serial ractors].include?(o[:mode])
+        raise ArgumentError, "--mode must be serial|ractors (got #{o[:mode]})"
+      end
+      unless %i[auto gosu terminal].include?(o[:renderer])
+        raise ArgumentError, "--renderer must be auto|gosu|terminal (got #{o[:renderer]})"
+      end
+      if o[:sprite] && !File.file?(o[:sprite])
+        raise ArgumentError, "sprite not found: #{o[:sprite]}"
+      end
+      if o[:dir]
+        raise ArgumentError, "sprites dir not found: #{o[:dir]}" unless File.directory?(o[:dir])
+        raise ArgumentError, "no .png files in #{o[:dir]}" if Dir.glob(File.join(o[:dir], "*.png")).empty?
+      end
     end
 
     def build_strategy(world)
@@ -102,7 +144,7 @@ module Bunnymark
         n = [n, world.count].min
         Ractors.new(world: world, workers: n)
       else
-        raise "unknown mode: #{@opts[:mode]} (serial|ractors)"
+        raise ArgumentError, "--mode must be serial|ractors (got #{@opts[:mode]})"
       end
     end
 
