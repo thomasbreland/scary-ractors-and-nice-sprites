@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "optparse"
+require "etc" # Etc.nprocessors — default worker count follows the host
 require_relative "world"
 require_relative "serial"
 require_relative "ractors"
@@ -17,7 +18,7 @@ module Bunnymark
     def initialize(argv)
       @argv = argv
       @opts = {
-        mode: "ractors", ractors: 8, sprites: 10_000, seconds: 5.0,
+        mode: "ractors", ractors: nil, sprites: 10_000, seconds: 5.0,
         frames: 60, out: "render", size: "1600x900", seed: nil,
         fps: 60, collect: true, ramp: false, radius: 6.0, renderer: :auto,
         sprite: nil, dir: nil,
@@ -56,7 +57,7 @@ module Bunnymark
 
         options:
               --mode serial|ractors          update strategy (default: ractors)
-              --ractors N                    worker ractors (default: 8)
+              --ractors N                    worker ractors (default: one per logical core)
               --sprites N                    sprite count (default: 10000)
               --seconds T                    bench duration per size (default: 5)
               --ramp                         bench a ramp of sprite counts
@@ -124,6 +125,9 @@ module Bunnymark
       unless %w[serial ractors].include?(o[:mode])
         raise ArgumentError, "--mode must be serial|ractors (got #{o[:mode]})"
       end
+      if o[:ractors] && o[:ractors] < 1
+        raise ArgumentError, "--ractors must be >= 1 (got #{o[:ractors]})"
+      end
       unless %i[auto gosu terminal].include?(o[:renderer])
         raise ArgumentError, "--renderer must be auto|gosu|terminal (got #{o[:renderer]})"
       end
@@ -136,11 +140,30 @@ module Bunnymark
       end
     end
 
+    # Thomas's call (2026-12-10): the default worker count follows the host it
+    # runs on — one ractor per logical core — instead of a fixed number tuned
+    # for one machine. Explicit --ractors N always wins; the fallback keeps
+    # platforms without a usable Etc.nprocessors sane.
+    def default_ractors
+      return 8 unless defined?(Etc) && Etc.respond_to?(:nprocessors)
+
+      begin
+        n = Etc.nprocessors
+      rescue NotImplementedError
+        return 8
+      end
+      n.is_a?(Integer) && n >= 1 ? n : 8
+    end
+
+    def ractor_count
+      [(@opts[:ractors] || default_ractors), 1].max
+    end
+
     def build_strategy(world)
       case @opts[:mode]
       when "serial" then Serial.new(world: world)
       when "ractors"
-        n = [@opts[:ractors], 1].max
+        n = ractor_count
         n = [n, world.count].min
         Ractors.new(world: world, workers: n)
       else
@@ -156,7 +179,7 @@ module Bunnymark
 
     def bench
       sizes = @opts[:ramp] ? RAMPSIZES : [@opts[:sprites]]
-      workers = @opts[:mode] == "ractors" ? @opts[:ractors] : 1
+      workers = @opts[:mode] == "ractors" ? ractor_count : 1
       puts format("bunnymark bench | mode=%s workers=%d collect=%s | %dx%d r=%.1f",
                   @opts[:mode], workers, @opts[:collect], @opts[:width], @opts[:height], @opts[:radius])
       puts format("%10s %8s %10s %10s %12s %14s",
@@ -310,7 +333,7 @@ module Bunnymark
             t0 = now
             snaps = strat.step!(dt, collect: true)
             status = format(" bunnymark | %d sprites | %s x%d | %.1f fps | %.3g updates/s | q quit, space pause, +/- count",
-                            world.count, @opts[:mode], @opts[:mode] == "ractors" ? @opts[:ractors] : 1,
+                            world.count, @opts[:mode], @opts[:mode] == "ractors" ? ractor_count : 1,
                             metrics.fps, metrics.updates_per_second(world.count))
             renderer.write(renderer.build_frame(snaps, world, status))
             # Sample the FULL frame (sim + render), not just the sim step —
