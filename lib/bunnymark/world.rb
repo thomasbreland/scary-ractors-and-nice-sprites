@@ -58,6 +58,8 @@ module Bunnymark
     # Re-cut the pool for a given number of workers; returns contiguous slices.
     # Each slice is a fresh (non-shared) array — safe to hand to a Ractor.
     def slices(workers)
+      raise ArgumentError, "workers must be >= 1 (got #{workers})" if workers < 1
+
       n = count
       per = n / workers
       extra = n % workers

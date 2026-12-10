@@ -354,6 +354,60 @@ test "png reader handles 1x1, non-square, zero-dim and trailing garbage" do
   assert img.pixels.empty?
 end
 
+def assert_strategies_match(count, workers, seed, steps = 100)
+  w1 = Bunnymark::World.new(count: count, seed: seed)
+  w2 = Bunnymark::World.new(count: count, seed: seed)
+  s1 = Bunnymark::Serial.new(world: w1)
+  s2 = Bunnymark::Ractors.new(world: w2, workers: workers)
+  steps.times do
+    s1.step!(1.0 / 60, collect: false)
+    s2.step!(1.0 / 60, collect: false)
+  end
+  s1.step!(1.0 / 60, collect: true)
+  snaps = s2.step!(1.0 / 60, collect: true)
+  assert snaps.length == workers, "#{count}s/#{workers}w: #{snaps.length} snapshots"
+  assert snaps.none?(&:nil?), "#{count}s/#{workers}w: missing worker snapshot"
+  merged = Array.new(count * 4, 0.0)
+  snaps.each { |_id, data, start| merged[start * 4, data.length] = data }
+  i = 0
+  while i < merged.length
+    assert_in_delta merged[i], w1.data[i], 1e-9,
+                    "#{count}s/#{workers}w seed=#{seed}: field #{i} diverged"
+    i += 1
+  end
+  assert s2.steps == steps + 1
+  s2.close
+end
+
+test "serial/ractors equivalence: remainder, tiny, prime, workers>sprites, 1 worker" do
+  [[1003, 8, 11], [1, 1, 3], [1, 8, 3], [997, 4, 17], [5, 8, 5], [2000, 1, 7],
+   [1003, 8, 42]].each do |count, workers, seed|
+    assert_strategies_match(count, workers, seed)
+  end
+end
+
+test "zero-sprite world steps and collects without dividing by zero" do
+  w = Bunnymark::World.new(count: 0, seed: 1)
+  assert w.count == 0
+  s = Bunnymark::Serial.new(world: w)
+  assert s.step!(1.0 / 60) == [[0, [], 0]]
+  r = Bunnymark::Ractors.new(world: w, workers: 3)
+  8.times { r.step!(1.0 / 60, collect: false) }
+  snaps = r.step!(1.0 / 60, collect: true)
+  assert snaps.length == 3 && snaps.none?(&:nil?), "every worker must still reply"
+  assert snaps.all? { |id, data, _start| data.empty? }
+  assert r.steps == 9
+  r.close
+end
+
+test "worker counts below 1 raise clean ArgumentError" do
+  w = Bunnymark::World.new(count: 10, seed: 1)
+  assert_raises(ArgumentError) { w.slices(0) }
+  assert_raises(ArgumentError) { w.slices(-1) }
+  assert_raises(ArgumentError) { Bunnymark::Ractors.new(world: w, workers: 0) }
+  assert_raises(ArgumentError) { Bunnymark::Ractors.new(world: w, workers: -2) }
+end
+
 puts
 if $failures.empty?
   puts "#{$passed} passed, 0 failed"
