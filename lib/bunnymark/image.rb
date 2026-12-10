@@ -27,6 +27,8 @@ module Bunnymark
         size = bytes.byteslice(pos, 4).unpack1("N")
         type = bytes.byteslice(pos + 4, 4)
         data = bytes.byteslice(pos + 8, size)
+        raise ArgumentError, "truncated #{type} chunk" if data.nil? || data.bytesize < size
+        raise ArgumentError, "IHDR must be the first chunk" if @width.nil? && type != "IHDR"
         case type
         when "IHDR"
           @width, @height, depth, color_type, _comp, _filt, interlace =
@@ -43,9 +45,16 @@ module Bunnymark
       end
       raise ArgumentError, "missing IHDR/IDAT" if @width.nil? || idat.empty?
 
-      raw = Zlib::Inflate.new.inflate(idat)
+      raw = begin
+        Zlib.inflate(idat)
+      rescue Zlib::Error => e
+        raise ArgumentError, "corrupt IDAT stream: #{e.message}"
+      end
       channels = color_type == 6 ? 4 : 3
       stride = @width * channels
+      # Reject short streams before allocating pixel buffers: declared dims may
+      # be huge (up to 2^32-1), so allocation must never precede this check.
+      raise ArgumentError, "truncated image data" if raw.bytesize < @height * (stride + 1)
       @pixels = String.new(capacity: @width * @height * 4, encoding: Encoding::BINARY)
       prev = ("\0".b * stride) # filter references assume a zeroed previous row
       offset = 0
