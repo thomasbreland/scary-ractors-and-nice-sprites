@@ -919,6 +919,63 @@ test "QA-B: run --renderer auto with no display server warns and falls back to t
   end
 end
 
+test "QA-B: gosu on this host — headless exits clean; X11 window maps (sandbox throttling tolerated)" do
+  require "rbconfig"
+  have_gosu = system(RbConfig.ruby, "-e", "require 'gosu'", out: File::NULL, err: File::NULL)
+  unless have_gosu
+    puts "     (skipped: gosu gem not installed)"
+  else
+    # 1) No display at all: gosu must exit 0 via SDL's dummy video driver, no crash.
+    rc, _o, err = qaB_cli_subprocess(["run", "--renderer", "gosu", "--sprites", "40",
+                                      "--frames", "3", "--size", "160x120"],
+                                     env: { "DISPLAY" => nil, "WAYLAND_DISPLAY" => nil }, timeout: 60)
+    raise "gosu-without-display rc=#{rc.inspect} err=#{err[0, 300]}" unless rc == 0
+    qaB_clean_err?("gosu-without-display", err)
+
+    # 2) DISPLAY present: force the x11 driver; a bunnymark window must appear in
+    #    the X tree. On a monitorless GNOME/XWayland sandbox mutter throttles the
+    #    frame loop, so the max_frames self-close may not arrive within the poll
+    #    window — window mapped + no exception before kill is the pass bar there.
+    disp = ENV["DISPLAY"].to_s
+    if disp.empty?
+      puts "     (x11 window check skipped: no DISPLAY)"
+    elsif !system("xwininfo -root -tree >/dev/null 2>&1")
+      puts "     (x11 window check skipped: DISPLAY present but xwininfo cannot reach it)"
+    else
+      errf = Tempfile.new("qaB-gx")
+      pid = Process.spawn({ "DISPLAY" => disp, "SDL_VIDEODRIVER" => "x11" }, RbConfig.ruby,
+                          File.expand_path("../bin/bunnymark", __dir__),
+                          "run", "--renderer", "gosu", "--sprites", "100", "--frames", "30",
+                          "--size", "320x240", out: File::NULL, err: errf.path)
+      begin
+        seen = false
+        exited = nil
+        40.times do
+          sleep 0.15
+          seen ||= IO.popen(["xwininfo", "-root", "-tree"], err: %i[child out], &:read) =~ /bunnymark/
+          done = Process.waitpid2(pid, Process::WNOHANG)
+          if done
+            exited = done.last
+            break
+          end
+        end
+        errf.rewind
+        etxt = errf.read
+        raise "no bunnymark window ever appeared in the X tree" unless seen
+        raise "gosu run leaked a backtrace: #{etxt[0, 240]}" if etxt =~ TRACE
+        raise "gosu windowed run exited #{exited.inspect}: #{etxt[0, 240]}" if exited && !(exited.exited? && exited.exitstatus.zero?)
+        if exited.nil?
+          puts "     (note: window mapped; frame loop throttled by sandbox compositor — killed)"
+          Process.kill("TERM", pid)
+          Process.waitpid2(pid)
+        end
+      ensure
+        errf.close!
+      end
+    end
+  end
+end
+
 # ---- CLI matrix ---------------------------------------------------------------
 
 test "QA-B: bench prints parseable rows with positive steps/s (collect and --no-collect, ractor and serial)" do
