@@ -47,6 +47,7 @@ module Bunnymark
 
     def reset!
       @times.clear
+      @sorted = nil # invalidate the memoized percentile view
       @frames = 0
       @t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end

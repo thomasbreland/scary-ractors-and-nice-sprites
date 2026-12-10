@@ -512,6 +512,40 @@ test "physics: one-step wall tunneling is clamped back inside (serial and ractor
   end
 end
 
+test "metrics: empty window, single sample, reset, and window eviction" do
+  m = Bunnymark::Metrics.new
+  assert m.p50 == 0.0, "empty p50 must be 0.0, got #{m.p50}"
+  assert m.p95 == 0.0, "empty p95 must be 0.0"
+  assert m.fps == 0.0, "empty fps must be 0.0"
+  assert m.updates_per_second(1234) == 0.0
+
+  m.sample(0.005)
+  assert_in_delta m.p50, 0.005, 1e-12
+  assert_in_delta m.p95, 0.005, 1e-12
+  assert_in_delta m.fps, 200.0, 1e-9
+
+  m.reset!
+  assert m.p50 == 0.0, "p50 after reset! must be 0.0, got #{m.p50}"
+  assert m.p95 == 0.0, "p95 after reset! must be 0.0, got #{m.p95}"
+  assert m.fps == 0.0
+  assert m.frames == 0
+
+  # reset! must not leak a stale sorted cache even after percentiles were read
+  m2 = Bunnymark::Metrics.new
+  10.times { |i| m2.sample((i + 1) / 1000.0) }
+  m2.p50 # memoizes the sorted window
+  m2.p95
+  m2.reset!
+  assert m2.p50 == 0.0, "stale p50 leaked across reset!: #{m2.p50}"
+  assert m2.p95 == 0.0, "stale p95 leaked across reset!: #{m2.p95}"
+
+  # rolling window evicts oldest; frames keeps total
+  m3 = Bunnymark::Metrics.new(window: 4)
+  10.times { m3.sample(1.0) }
+  assert_in_delta m3.fps, 1.0, 1e-12
+  assert m3.frames == 10
+end
+
 puts
 if $failures.empty?
   puts "#{$passed} passed, 0 failed"
