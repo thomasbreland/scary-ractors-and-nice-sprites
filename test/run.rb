@@ -898,6 +898,27 @@ test "QA-B: render --out pointing at an existing file fails cleanly, no backtrac
   end
 end
 
+test "QA-B: run --renderer auto with no display server warns and falls back to terminal" do
+  unless RUBY_PLATFORM.include?("linux")
+    puts "     (skipped: display fallback is Linux-gated)"
+  else
+  old_d = ENV.delete("DISPLAY")
+
+  old_w = ENV.delete("WAYLAND_DISPLAY")
+  begin
+    rc, raised, out, err = cli_capture(["run", "--renderer", "auto", "--sprites", "40",
+                                        "--frames", "1", "--size", "160x120"])
+    raise "auto-without-display raised #{raised.class}: #{raised.message}" if raised
+    raise "auto-without-display must exit 0, got #{rc}" unless rc == 0
+    raise "auto-without-display must warn about falling back: stderr=#{err.inspect}" unless err =~ /terminal renderer/i
+    raise "auto-without-display must produce terminal frames, got #{out.bytesize} bytes" unless out.include?("bunnymark |")
+  ensure
+    ENV["DISPLAY"] = old_d if old_d
+    ENV["WAYLAND_DISPLAY"] = old_w if old_w
+  end
+  end
+end
+
 # ---- CLI matrix ---------------------------------------------------------------
 
 test "QA-B: bench prints parseable rows with positive steps/s (collect and --no-collect, ractor and serial)" do
