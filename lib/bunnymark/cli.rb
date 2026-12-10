@@ -221,14 +221,27 @@ module Bunnymark
       when :terminal
         run_terminal(world, strat)
       else
-        if gosu_available?
+        if gosu_available? && display_present?
           run_gosu(world, strat)
+        elsif gosu_available?
+          # Without a display target the Gosu window would silently become an
+          # invisible SDL dummy — say so and paint the terminal grid instead.
+          warn "no display server (set DISPLAY or WAYLAND_DISPLAY) — using terminal renderer"
+          run_terminal(world, strat)
         else
           warn "gosu unavailable (gem install gosu) — using terminal renderer"
           run_terminal(world, strat)
         end
       end
       0
+    end
+
+    # macOS/Windows own the display decision; only gate Linux, where a missing
+    # DISPLAY/WAYLAND_DISPLAY means the window could never be seen.
+    def display_present?
+      return true unless RUBY_PLATFORM.include?("linux")
+
+      !ENV["DISPLAY"].to_s.strip.empty? || !ENV["WAYLAND_DISPLAY"].to_s.strip.empty?
     end
 
     def gosu_available?
