@@ -82,6 +82,17 @@ overhead; large counts are where parallelism wins. `bench` prints the curve.
 The simulation core is renderer-agnostic on purpose: every renderer consumes
 the same snapshot stream.
 
+## Bring your own sprites
+
+- `bin/bunnymark run --sprite my-bunny.png` — every sprite is your PNG.
+- `bin/bunnymark run --sprites-dir sprites/` — round-robin the directory's
+  PNGs across the pool.
+- Any 8-bit RGB/RGBA non-interlaced PNG; the reader is pure Ruby
+  (`Bunnymark::Image`, scanline filters 0-4), so the zero-gem PNG renderer
+  composites them too. The Gosu window loads them natively.
+- The terminal renderer draws blocks; it ignores custom sprites.
+- No custom sprite → the procedural shaded circles.
+
 ## Requirements
 
 - Ruby **4.1.0-preview2** (pinned in `.ruby-version` / `mise.toml`). The 4.1

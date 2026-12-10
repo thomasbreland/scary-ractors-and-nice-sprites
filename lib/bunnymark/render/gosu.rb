@@ -45,8 +45,9 @@ module Bunnymark
       attr_accessor :world, :strategy, :images
       attr_writer :on_count_change
 
-      def initialize(world:, strategy:, images:, fps: 60, max_frames: nil)
+      def initialize(world:, strategy:, images:, fps: 60, max_frames: nil, bank: nil)
         super(world.width.to_i, world.height.to_i, false)
+        @bank = bank
         self.caption = "bunnymark — plain Ruby + Ractors  [q quit · space pause · +/- count]"
         @world = world
         @strategy = strategy
@@ -83,14 +84,21 @@ module Bunnymark
 
       def draw
         draw_rect(0, 0, width, height, BG, 0)
-        scale = (@world.radius * 2) / Gosu::SPRITE_PX.to_f
+        scale0 = (@world.radius * 2) / Gosu::SPRITE_PX.to_f
         half = @world.radius
+        entries = @bank&.custom? ? @bank.entries : nil
         @snapshots.each do |_id, data, start|
           i = 0
           n = data.length
           while i < n
-            img = @images[@world.color_index(start + i / 4)]
-            img.draw(data[i] - half, data[i + 1] - half, 0, scale, scale)
+            s = start + i / 4
+            if entries
+              e = entries[s % entries.size]
+              sc = (@world.radius * 2) / e[:size].to_f
+              e[:handle].draw(data[i] - half, data[i + 1] - half, 0, sc, sc)
+            else
+              @images[@world.color_index(s)].draw(data[i] - half, data[i + 1] - half, 0, scale0, scale0)
+            end
             i += 4
           end
         end

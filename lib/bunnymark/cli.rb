@@ -20,6 +20,7 @@ module Bunnymark
         mode: "ractors", ractors: 8, sprites: 10_000, seconds: 5.0,
         frames: 60, out: "render", size: "1600x900", seed: nil,
         fps: 60, collect: true, ramp: false, radius: 6.0, renderer: :auto,
+        sprite: nil, dir: nil,
       }
     end
 
@@ -63,6 +64,8 @@ module Bunnymark
               --fps N                        run-mode target FPS (default: 60)
               --renderer auto|gosu|terminal  run-mode renderer (default: auto:
                                             gosu window when the gem is there)
+              --sprite PATH                  use one PNG as every sprite
+              --sprites-dir DIR              round-robin PNGs in DIR per sprite
               --radius R                     sprite radius (default: 6)
               --seed N                       deterministic spawning
       TXT
@@ -82,6 +85,8 @@ module Bunnymark
         o.on("--size WxH", String) { |v| w, h = v.split("x").map(&:to_i) }
         o.on("--fps N", Integer) { |v| @opts[:fps] = v }
         o.on("--renderer NAME", String) { |v| @opts[:renderer] = v.to_sym }
+        o.on("--sprite PATH", String) { |v| @opts[:sprite] = v }
+        o.on("--sprites-dir DIR", String) { |v| @opts[:dir] = v }
         o.on("--radius R", Float) { |v| @opts[:radius] = v }
         o.on("--seed N", Integer) { |v| @opts[:seed] = v }
       end.parse!(@argv)
@@ -201,9 +206,11 @@ module Bunnymark
       images = lambda {
         Render::Gosu.default_sprite_paths.map { |p| ::Gosu::Image.new(p) }
       }
+      bank = SpriteBank.build(renderer: :gosu, sprite: @opts[:sprite], dir: @opts[:dir])
       win = Render::BunnyWindow.new(world: world, strategy: strat, images: images.call,
                                     fps: @opts[:fps],
-                                    max_frames: headless ? @opts[:frames] : nil)
+                                    max_frames: headless ? @opts[:frames] : nil,
+                                    bank: bank)
       win.on_count_change = lambda do |factor|
         n = [ (world.count * factor).to_i, MAX_SPRITES ].min
         n = [n, 100].max
@@ -304,9 +311,10 @@ module Bunnymark
                         radius: @opts[:radius], seed: @opts[:seed] || 20261209)
       strat = build_strategy(world)
       png = Render::Png.new(world)
+      bank = SpriteBank.build(renderer: :png, sprite: @opts[:sprite], dir: @opts[:dir])
       @opts[:frames].times do |f|
         snaps = strat.step!(1.0 / 60, collect: true)
-        png.render(snaps)
+        png.render(snaps, bank: bank)
         path = File.join(dir, format("frame_%04d.png", f))
         png.write_png(path)
         puts "wrote #{path}" if (f % 10).zero? || f == @opts[:frames] - 1

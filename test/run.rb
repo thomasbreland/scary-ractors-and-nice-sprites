@@ -135,11 +135,68 @@ test "terminal renderer builds a frame containing the status line" do
   assert out.string == frame, "write mismatch"
 end
 
-test "Png.sprite produces a valid standalone sprite PNG" do
+test "Png.sprite produces a valid RGBA standalone sprite PNG" do
   bytes = Bunnymark::Render::Png.sprite([255, 80, 80], size: 32)
   assert bytes.byteslice(0, 8) == "\x89PNG\r\n\x1a\n".b, "bad magic"
   assert bytes.byteslice(16, 4).unpack1("N") == 32, "bad width"
   assert bytes.byteslice(20, 4).unpack1("N") == 32, "bad height"
+  img = Bunnymark::Image.new(bytes)
+  assert img.rgba_at(16, 16)[3] == 255, "center opaque"
+  assert img.rgba_at(0, 0)[3] == 0, "corner transparent"
+end
+
+test "png reader round-trips writer output" do
+  w = Bunnymark::World.new(count: 1, width: 32, height: 32, seed: 1)
+  png = Bunnymark::Render::Png.new(w)
+  png.draw_circle(16, 16, 10, [255, 0, 0])
+  img = Bunnymark::Image.new(png.to_png_bytes)
+  assert img.width == 32 && img.height == 32
+  cr, _cg, _cb, ca = img.rgba_at(16, 16)
+  assert ca == 255, "center alpha"
+  assert cr > 100, "center should be red-ish, got #{cr}"
+  br, _bg, _bb, ba = img.rgba_at(0, 0)
+  assert ba == 255, "corner alpha"
+  assert br < 60, "corner should be bg, got #{br}"
+end
+
+test "png reader decodes sub and paeth scanline filters" do
+  exp = [[10, 20, 30, 255], [40, 50, 60, 128],
+         [70, 80, 90, 255], [100, 110, 120, 64]]
+  row0 = exp[0..1].flatten
+  row1 = exp[2..3].flatten
+  raw = String.new(encoding: Encoding::BINARY)
+  # row 0: filter 1 (sub) — first bpp bytes literal, rest deltas
+  sub = row0[0..3] + (0..3).map { |i| (row0[4 + i] - row0[i]) & 255 }
+  raw << 1.chr << sub.pack("C*")
+  # row 1: filter 4 (paeth) against decoded row 0; left uses DECODED row
+  paeth = lambda do |a, b, c|
+    p = a + b - c
+    pa = (p - a).abs
+    pb = (p - b).abs
+    pc = (p - c).abs
+    pa <= pb && pa <= pc ? a : (pb <= pc ? b : c)
+  end
+  # paeth predicts from RECONSTRUCTED neighbours: left = this row's already
+  # decoded bytes (row1, known here), up/upleft = decoded row 0 (row0).
+  deltas1 = (0..7).map do |j|
+    left = j >= 4 ? row1[j - 4] : 0
+    up = row0[j]
+    upleft = j >= 4 ? row0[j - 4] : 0
+    (row1[j] - paeth.call(left, up, upleft)) & 255
+  end
+  raw << 4.chr << deltas1.pack("C*")
+  idat = Zlib::Deflate.deflate(raw)
+  ihdr = [2, 2].pack("NN") + [8, 6, 0, 0, 0].pack("C5")
+  chunk = lambda do |t, d|
+    [d.bytesize].pack("N") + t + d + [Zlib.crc32(t + d)].pack("N")
+  end
+  bytes = "\x89PNG\r\n\x1a\n".b + chunk.call("IHDR", ihdr) +
+          chunk.call("IDAT", idat) + chunk.call("IEND", "".b)
+  img = Bunnymark::Image.new(bytes)
+  4.times do |i|
+    got = img.rgba_at(i % 2, i / 2)
+    assert got == exp[i], "pixel #{i}: #{got.inspect} != #{exp[i].inspect}"
+  end
 end
 
 test "slices partition the pool exactly" do
