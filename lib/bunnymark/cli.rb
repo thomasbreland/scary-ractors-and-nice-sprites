@@ -348,7 +348,13 @@ module Bunnymark
     def render_frames
       dir = @opts[:out]
       require "fileutils"
-      FileUtils.mkdir_p(dir)
+      begin
+        FileUtils.mkdir_p(dir)
+      rescue SystemCallError => e
+        # --out may collide with an existing file (or an unwritable parent);
+        # fail like every other bad argument: one line, no backtrace.
+        raise ArgumentError, "--out #{dir}: #{e.message}"
+      end
       world = World.new(count: @opts[:sprites], width: @opts[:width], height: @opts[:height],
                         radius: @opts[:radius], seed: @opts[:seed] || 20261209)
       strat = build_strategy(world)
