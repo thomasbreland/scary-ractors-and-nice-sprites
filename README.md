@@ -111,7 +111,9 @@ the same snapshot stream.
 ```sh
 # ruby via mise (source build needs these):
 sudo apt install build-essential libssl-dev libyaml-dev zlib1g-dev libffi-dev
-curl https://mise.run | sh          # or: sudo apt install mise
+curl https://mise.run | sh          # installer is the supported route; a plain
+                                    # `apt install mise` has no candidate on
+                                    # recent Ubuntu archives (QA-checked 2026-12-10)
 mise trust && mise install          # picks up .ruby-version
 
 # window renderer only:
