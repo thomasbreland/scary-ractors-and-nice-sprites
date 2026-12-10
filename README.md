@@ -93,16 +93,45 @@ the same snapshot stream.
 - The terminal renderer draws blocks; it ignores custom sprites.
 - No custom sprite → the procedural shaded circles.
 
-## Requirements
+## Requirements & installation
 
 - Ruby **4.1.0-preview2** (pinned in `.ruby-version` / `mise.toml`). The 4.1
   preview line is where the recent Ractor work lands; anything 3.2+ will run
   the code, you just lose whatever the preview improved.
-- No gems. `zlib` (PNG), `io/console` (terminal size) are stdlib/bundled.
+- Core, tests and the terminal/PNG renderers need **no gems** (`zlib`,
+  `io/console` are stdlib). The window renderer adds **Gosu**.
+
+### Ubuntu / Debian
 
 ```sh
-mise trust && mise install     # or: rbenv/asdf install ruby 4.1.0-preview2
-ruby test/run.rb               # tests
+# ruby via mise (source build needs these):
+sudo apt install build-essential libssl-dev libyaml-dev zlib1g-dev libffi-dev
+curl https://mise.run | sh          # or: sudo apt install mise
+mise trust && mise install          # picks up .ruby-version
+
+# window renderer only:
+sudo apt install libsdl3-dev libfontconfig1-dev libfreetype-dev pkg-config
+gem install gosu
+```
+
+### macOS
+
+```sh
+brew install mise libyaml
+cd <repo> && mise trust && mise install
+
+# window renderer only:
+brew install sdl3 fontconfig freetype pkg-config
+gem install gosu
+```
+
+On Linux, gosu's build only links `-lfontconfig` when pkg-config can resolve
+fontconfig's *whole* dependency graph — if the gem installs but dies at load
+with `undefined symbol: FcInitLoadConfigAndFonts`, the missing piece is one of
+the dev packages above (classic culprit: expat's pkg-config file).
+
+```sh
+ruby test/run.rb               # tests (11)
 ```
 
 ## Benchmarks
