@@ -1025,6 +1025,26 @@ test "QA-B: worker-count edges --ractors 1 and 64 exit 0; undocumented --workers
   assert_clean_cli_failure("--workers", ["bench", "--workers", "1", "--sprites", "4", "--seconds", "0.1"], "invalid option")
 end
 
+test "worker default follows logical cores (Etc.nprocessors); --ractors overrides" do
+  require "etc"
+  cores = Etc.nprocessors
+  rc, raised, out, err = cli_capture(["bench", "--mode", "ractors", "--sprites", "2000", "--seconds", "0.15", "--size", "96x64"])
+  raise "default raised #{raised.class}: #{raised.message}" if raised
+  raise "default rc=#{rc} err=#{err}" unless rc == 0
+  raise "default header missing workers=#{cores}: #{out}" unless out.include?("workers=#{cores}")
+
+  rc, raised, out, err = cli_capture(["bench", "--mode", "ractors", "--ractors", "3", "--sprites", "2000", "--seconds", "0.15", "--size", "96x64"])
+  raise "override raised #{raised.class}: #{raised.message}" if raised
+  raise "override rc=#{rc} err=#{err}" unless rc == 0
+  raise "override header missing workers=3: #{out}" unless out.include?("workers=3")
+end
+
+test "--ractors < 1 is rejected cleanly (no silent clamp)" do
+  assert_clean_cli_failure("--ractors 0",
+                           ["bench", "--ractors", "0", "--sprites", "50", "--seconds", "0.1", "--size", "96x64"],
+                           "--ractors must be >= 1")
+end
+
 test "QA-B: radius/size interaction — small radius, big radius in a tiny-but-valid world, clean reject when too small" do
   rc, raised, _o, err = cli_capture(["bench", "--radius", "2", "--sprites", "50", "--seconds", "0.15", "--size", "96x64"])
   raise "--radius 2 raised #{raised.class}" if raised
