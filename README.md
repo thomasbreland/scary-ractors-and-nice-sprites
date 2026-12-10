@@ -68,15 +68,19 @@ overhead; large counts are where parallelism wins. `bench` prints the curve.
 
 ## Rendering
 
-- `run` — interactive terminal renderer (ANSI truecolor, one write per frame,
-  per-cell escape caching). Works over SSH, zero dependencies. Sprite count in
-  the status bar is the *simulated* count; the terminal draws what fits.
+- `run` (default `--renderer auto`) — realtime **Gosu window** when the gem is
+  installed: the whole sprite cloud at 60 fps; `q` quit, space pause, `+`/`-`
+  count. `gem install gosu` — on Linux that wants SDL3 and fontconfig with
+  their pkg-config files resolvable.
+- `run --renderer terminal` — zero-dependency ANSI truecolor fallback; works
+  over SSH. The status bar reports the *simulated* count; the terminal draws
+  what fits its grid.
 - `render` — software rasterizer (stdlib `zlib` only) writing PNG frames with
   shaded, antialiased circles. Assemble a GIF with:
   `ffmpeg -framerate 30 -i render/frame_%04d.png render/bunnies.gif`
 
-A windowed renderer (Gosu/SDL) is a natural next step; the simulation core is
-renderer-agnostic on purpose.
+The simulation core is renderer-agnostic on purpose: every renderer consumes
+the same snapshot stream.
 
 ## Requirements
 

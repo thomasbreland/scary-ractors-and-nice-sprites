@@ -20,6 +20,23 @@ module Bunnymark
         @buf = Array.new(@w * @h, BG_PACKED)
       end
 
+      # A Png with a buffer but no world — for standalone sprite sheets.
+      def self.blank(w, h)
+        png = allocate
+        png.instance_variable_set(:@w, w)
+        png.instance_variable_set(:@h, h)
+        png.instance_variable_set(:@buf, Array.new(w * h, BG_PACKED))
+        png
+      end
+
+      # One shaded circle as PNG bytes — the default sprite for renderers
+      # that want real bitmaps (Gosu) instead of procedural shapes.
+      def self.sprite(rgb, size: 64)
+        png = blank(size, size)
+        png.draw_circle(size / 2.0, size / 2.0, size / 2.0 - 1.0, rgb)
+        png.to_png_bytes
+      end
+
       attr_reader :width, :height
 
       # snapshots: [[worker_id, flat_data, start_sprite_index], ...]
@@ -97,6 +114,11 @@ module Bunnymark
       end
 
       def write_png(path)
+        File.binwrite(path, to_png_bytes)
+        path
+      end
+
+      def to_png_bytes
         raw = String.new(capacity: (@w * 3 + 1) * @h)
         y = 0
         while y < @h
@@ -112,12 +134,10 @@ module Bunnymark
         end
         idat = Zlib::Deflate.deflate(raw, 6)
         ihdr = [@w, @h].pack("NN") + [8, 2, 0, 0, 0].pack("C5")
-        File.binwrite(path,
-                      "\x89PNG\r\n\x1a\n".b +
-                      chunk("IHDR", ihdr) +
-                      chunk("IDAT", idat) +
-                      chunk("IEND", "".b))
-        path
+        "\x89PNG\r\n\x1a\n".b +
+          chunk("IHDR", ihdr) +
+          chunk("IDAT", idat) +
+          chunk("IEND", "".b)
       end
 
       private

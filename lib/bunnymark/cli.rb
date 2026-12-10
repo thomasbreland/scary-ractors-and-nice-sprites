@@ -19,7 +19,7 @@ module Bunnymark
       @opts = {
         mode: "ractors", ractors: 8, sprites: 10_000, seconds: 5.0,
         frames: 60, out: "render", size: "1600x900", seed: nil,
-        fps: 60, collect: true, ramp: false, radius: 6.0,
+        fps: 60, collect: true, ramp: false, radius: 6.0, renderer: :auto,
       }
     end
 
@@ -61,6 +61,8 @@ module Bunnymark
               --out DIR                      render output dir (default: render)
               --size WxH                     world size (default: 1600x900)
               --fps N                        run-mode target FPS (default: 60)
+              --renderer auto|gosu|terminal  run-mode renderer (default: auto:
+                                            gosu window when the gem is there)
               --radius R                     sprite radius (default: 6)
               --seed N                       deterministic spawning
       TXT
@@ -79,6 +81,7 @@ module Bunnymark
         o.on("--out DIR", String) { |v| @opts[:out] = v }
         o.on("--size WxH", String) { |v| w, h = v.split("x").map(&:to_i) }
         o.on("--fps N", Integer) { |v| @opts[:fps] = v }
+        o.on("--renderer NAME", String) { |v| @opts[:renderer] = v.to_sym }
         o.on("--radius R", Float) { |v| @opts[:radius] = v }
         o.on("--seed N", Integer) { |v| @opts[:seed] = v }
       end.parse!(@argv)
@@ -155,13 +158,71 @@ module Bunnymark
       0
     end
 
-    # ---- run (interactive terminal) ------------------------------------------
+    # ---- run (interactive) ---------------------------------------------------
 
     def interactive
-      count = @opts[:sprites]
-      world = World.new(count: count, width: @opts[:width], height: @opts[:height],
+      world = World.new(count: @opts[:sprites], width: @opts[:width], height: @opts[:height],
                         radius: @opts[:radius], seed: @opts[:seed])
       strat = build_strategy(world)
+      case @opts[:renderer]
+      when :gosu
+        unless gosu_available?
+          warn "gosu not installed — `gem install gosu` first"
+          return 1
+        end
+        run_gosu(world, strat)
+      when :terminal
+        run_terminal(world, strat)
+      else
+        if gosu_available?
+          run_gosu(world, strat)
+        else
+          warn "gosu unavailable (gem install gosu) — using terminal renderer"
+          run_terminal(world, strat)
+        end
+      end
+      0
+    end
+
+    def gosu_available?
+      return @gosu_available unless @gosu_available.nil?
+
+      @gosu_available = begin
+        require "gosu"
+        true
+      rescue LoadError
+        false
+      end
+    end
+
+    def run_gosu(world, strat)
+      require "bunnymark/render/gosu"
+      headless = !($stdout.tty? && $stdin.tty?)
+      images = lambda {
+        Render::Gosu.default_sprite_paths.map { |p| ::Gosu::Image.new(p) }
+      }
+      win = Render::BunnyWindow.new(world: world, strategy: strat, images: images.call,
+                                    fps: @opts[:fps],
+                                    max_frames: headless ? @opts[:frames] : nil)
+      win.on_count_change = lambda do |factor|
+        n = [ (world.count * factor).to_i, MAX_SPRITES ].min
+        n = [n, 100].max
+        new_world = World.new(count: n, width: @opts[:width], height: @opts[:height],
+                              radius: @opts[:radius], seed: @opts[:seed])
+        new_strat = build_strategy(new_world)
+        win.world = new_world
+        win.strategy = new_strat
+        win.images = images.call
+        strat.close
+        strat = new_strat
+      end
+      trap("INT") { strat.close; exit(130) }
+      win.show
+      strat.close
+    end
+
+    def run_terminal(world, strat)
+      count = world.count
       renderer = Render::Terminal.new
       renderer.activate_raw!
       metrics = Metrics.new

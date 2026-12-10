@@ -135,6 +135,13 @@ test "terminal renderer builds a frame containing the status line" do
   assert out.string == frame, "write mismatch"
 end
 
+test "Png.sprite produces a valid standalone sprite PNG" do
+  bytes = Bunnymark::Render::Png.sprite([255, 80, 80], size: 32)
+  assert bytes.byteslice(0, 8) == "\x89PNG\r\n\x1a\n".b, "bad magic"
+  assert bytes.byteslice(16, 4).unpack1("N") == 32, "bad width"
+  assert bytes.byteslice(20, 4).unpack1("N") == 32, "bad height"
+end
+
 test "slices partition the pool exactly" do
   w = Bunnymark::World.new(count: 1003, seed: 5)
   slices = w.slices(8)
