@@ -59,6 +59,12 @@ module Bunnymark
                 y = hmax - (y - hmax)
                 vy = -vy
               end
+              # Mirror of Serial#step!: clamp post-reflection so a
+              # speed*dt overshoot beyond the world span cannot tunnel out.
+              x = r if x < r
+              x = wmax if x > wmax
+              y = r if y < r
+              y = hmax if y > hmax
               data[i] = x
               data[i + 1] = y
               data[i + 2] = vx
