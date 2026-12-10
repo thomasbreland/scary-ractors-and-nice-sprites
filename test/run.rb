@@ -278,6 +278,82 @@ test "png reader decodes RGB color type 2 with sub filter and opaque alpha" do
   assert img.rgba_at(1, 0) == [5, 35, 30, 255], "px1 #{img.rgba_at(1, 0).inspect}"
 end
 
+test "png reader rejects malformed files with clean ArgumentError" do
+  good_idat = png_idat("\x00" + ("\0".b * 8) + "\x00" + "\0".b * 8)
+  cases = {
+    "bad magic" => "JUNK1234".b + png_ihdr(2, 2) + good_idat + PNG_IEND,
+    "empty file" => "".b,
+    "interlace 1" => PNG_MAGIC + png_ihdr(2, 2, interlace: 1) + good_idat + PNG_IEND,
+    "bit depth 16" => PNG_MAGIC + png_ihdr(2, 2, depth: 16) + good_idat + PNG_IEND,
+    "color type 0" => PNG_MAGIC + png_ihdr(2, 2, ct: 0) + good_idat + PNG_IEND,
+    "color type 3" => PNG_MAGIC + png_ihdr(2, 2, ct: 3) + good_idat + PNG_IEND,
+    "color type 4" => PNG_MAGIC + png_ihdr(2, 2, ct: 4) + good_idat + PNG_IEND,
+    "zero-length IDAT" => PNG_MAGIC + png_ihdr(2, 2) + png_chunk("IDAT", "") + PNG_IEND,
+    "missing IDAT" => PNG_MAGIC + png_ihdr(2, 2) + PNG_IEND,
+    "missing IHDR" => PNG_MAGIC + good_idat + PNG_IEND,
+    "IDAT before IHDR" => PNG_MAGIC + good_idat + png_ihdr(2, 2) + PNG_IEND,
+    "unknown filter 5" => PNG_MAGIC + png_ihdr(2, 2) +
+                          png_idat("\x05" + "\0".b * 8 + "\x00" + "\0".b * 8) + PNG_IEND,
+  }
+  cases.each do |name, bytes|
+    err = assert_raises(ArgumentError) do
+      Bunnymark::Image.new(bytes)
+    end
+    raise "#{name}: empty message" if err.message.empty?
+  end
+end
+
+test "png reader rejects truncated and corrupt data with clean ArgumentError" do
+  raw2x2 = "\x00" + "\0".b * 8 + "\x00" + "\0".b * 8
+  cases = {
+    # IDAT header claims more bytes than the file contains
+    "truncated IDAT chunk" => PNG_MAGIC + png_ihdr(2, 2) +
+                              [1000].pack("N") + "IDAT" +
+                              Zlib::Deflate.deflate(raw2x2)[0, 3],
+    # valid chunks, but the inflated stream has fewer rows than IHDR promises
+    "short raw rows" => PNG_MAGIC + png_ihdr(2, 2) +
+                        png_idat("\x00" + "\0".b * 8) + PNG_IEND,
+    # valid framing, bytes are not a deflate stream
+    "corrupt deflate" => PNG_MAGIC + png_ihdr(2, 2) +
+                         png_chunk("IDAT", "garbagexgarbagexgarbage".b) + PNG_IEND,
+    # huge declared dims with tiny data must fail fast, not allocate blindly
+    "huge dims 40000x40000" => PNG_MAGIC + png_ihdr(40_000, 40_000) +
+                               png_idat("\x00".b) + PNG_IEND,
+    "u32-max dims" => PNG_MAGIC + png_ihdr(0xFFFF_FFFF, 0xFFFF_FFFF) +
+                      png_idat("\x00".b) + PNG_IEND,
+  }
+  cases.each do |name, bytes|
+    assert_raises(ArgumentError) { Bunnymark::Image.new(bytes) }
+  end
+end
+
+test "png reader handles 1x1, non-square, zero-dim and trailing garbage" do
+  img = Bunnymark::Image.new(png_rgba_image([[1, 2, 3, 255]], [0]))
+  assert img.width == 1 && img.height == 1
+  assert img.rgba_at(0, 0) == [1, 2, 3, 255]
+  assert img.rgba_at(1, 0) == [0, 0, 0, 0], "out-of-bounds reads transparent"
+
+  rows = [[9, 8, 7, 255, 6, 5, 4, 255, 3, 2, 1, 128], [0, 0, 0, 0, 255, 255, 255, 255, 12, 34, 56, 78]]
+  img = Bunnymark::Image.new(png_rgba_image(rows, [0, 0]))
+  assert img.width == 3 && img.height == 2, "non-square dims"
+  assert img.rgba_at(2, 0) == [3, 2, 1, 128]
+  assert img.rgba_at(1, 1) == [255, 255, 255, 255]
+
+  # Spec-wise the reader must ignore anything after IEND; a bodyless IEND with
+  # junk bytes at EOF still has valid IHDR+IDAT, so decoding succeeds.
+  body = PNG_MAGIC + png_ihdr(2, 2) + png_idat("\x00" + "\0".b * 8 + "\x00" + "\0".b * 8)
+  img = Bunnymark::Image.new(body + PNG_IEND + "\xde\xad\xbe\xef".b)
+  assert img.width == 2, "garbage after IEND must not break decoding"
+  img = Bunnymark::Image.new(body + "\xde\xad\xbe\xef".b)
+  assert img.width == 2, "trailing junk instead of IEND must not break decoding"
+
+  # Degenerate 0x0: decodes to an empty pixel buffer rather than crashing.
+  img = Bunnymark::Image.new(PNG_MAGIC + png_ihdr(0, 0) +
+                             png_idat("".b) + PNG_IEND)
+  assert img.width == 0 && img.height == 0
+  assert img.pixels.empty?
+end
+
 puts
 if $failures.empty?
   puts "#{$passed} passed, 0 failed"
