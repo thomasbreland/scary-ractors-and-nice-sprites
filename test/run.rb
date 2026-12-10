@@ -408,6 +408,110 @@ test "worker counts below 1 raise clean ArgumentError" do
   assert_raises(ArgumentError) { Bunnymark::Ractors.new(world: w, workers: -2) }
 end
 
+def controlled_world(count = 4, width: 100, height: 100, radius: 6.0)
+  w = Bunnymark::World.new(count: count, width: width, height: height,
+                           radius: radius, seed: 99)
+  w.data.map! { 0.0 }
+  w
+end
+
+test "physics: sprites on the wall, zero velocity, and dt=0 behave sanely" do
+  w = controlled_world
+  r = w.radius
+  w.data[0, 4] = [r, 50.0, -100.0, 0.0]     # exactly on left edge, moving out
+  w.data[4, 4] = [50.0, w.height - r, 0.0, 500.0] # exactly on bottom, moving out
+  w.data[8, 4] = [50.0, 50.0, 0.0, 0.0]     # zero velocity
+  w.data[12, 4] = [50.0, 50.0, 30.0, 40.0]  # ordinary motion, far from walls
+  s = Bunnymark::Serial.new(world: w)
+
+  snapshot = w.data.dup
+  s.step!(0.0)
+  assert w.data == snapshot, "dt=0 must be an exact no-op"
+
+  s.step!(1.0 / 60)
+  assert w.data[0] > r && w.data[0] <= w.width - r, "left-edge sprite escaped: #{w.data[0]}"
+  assert w.data[2] == 100.0, "left-edge vx must flip sign"
+  assert w.data[5] < w.height - r && w.data[5] >= r, "bottom-edge sprite escaped: #{w.data[5]}"
+  assert w.data[7] == -500.0, "bottom-edge vy must flip sign"
+  assert w.data[8, 2] == [50.0, 50.0], "zero-velocity sprite must stay put"
+
+  50.times { s.step!(1.0 / 60) }
+  assert w.data[8, 2] == [50.0, 50.0], "zero-velocity sprite drifted"
+  assert_in_delta speed(w.data, 0), 100.0, 1e-9
+  assert_in_delta speed(w.data, 4), 500.0, 1e-9
+  i = 0
+  while i < w.data.length
+    assert w.data[i] >= r && w.data[i] <= w.width - r, "x escaped at #{i}: #{w.data[i]}"
+    assert w.data[i + 1] >= r && w.data[i + 1] <= w.height - r, "y escaped at #{i}"
+    i += 4
+  end
+end
+
+test "physics: in-range overshoot reflects exactly; bounce-free motion is linear" do
+  w = controlled_world
+  r = w.radius
+  w.data[0, 4] = [50.0, 50.0, 6000.0, 0.0]  # overshoots the right wall by < span
+  w.data[4, 4] = [10.0, 50.0, 1.0, 0.0]     # will never reach a wall
+  s = Bunnymark::Serial.new(world: w)
+  s.step!(1.0 / 60)
+  assert_in_delta w.data[0], 2.0 * (w.width - r) - (50.0 + 6000.0 / 60.0), 1e-12,
+                  "reflection must mirror the overshoot exactly"
+  assert w.data[2] == -6000.0
+  expected_x = 10.0
+  50.times { expected_x += 1.0 / 60 }
+  49.times { s.step!(1.0 / 60) } # +1 step above = 50 total
+  assert_in_delta w.data[4], expected_x, 1e-12, "bounce-free drift must stay linear"
+  assert w.data[6] == 1.0, "velocity must not change without a bounce"
+end
+
+test "physics: one-step wall tunneling is clamped back inside (serial and ractors)" do
+  w = controlled_world
+  r = w.radius
+  wmax = w.width - r
+  hmax = w.height - r
+  w.data[0, 4] = [50.0, 50.0, 100_000.0, 0.0]      # >> world span in one step
+  w.data[4, 4] = [50.0, 50.0, 0.0, -200_000.0]
+  w.data[8, 4] = [50.0, 50.0, 600.0, -600.0]
+  w.data[12, 4] = [50.0, 50.0, 1e9, 1e9]           # absurd
+  original_speeds = [100_000.0, 200_000.0, Math.hypot(600.0, 600.0), Math.hypot(1e9, 1e9)]
+  s = Bunnymark::Serial.new(world: w)
+  s.step!(1.0)
+  serial_after = w.data.dup
+  i = 0
+  while i < w.data.length
+    assert w.data[i] >= r - 1e-9 && w.data[i] <= wmax + 1e-9,
+           "serial x tunneled out: #{w.data[i]}"
+    assert w.data[i + 1] >= r - 1e-9 && w.data[i + 1] <= hmax + 1e-9,
+           "serial y tunneled out: #{w.data[i + 1]}"
+    assert_in_delta speed(w.data, i), original_speeds[i / 4], 1e-4,
+                    "tunnel clamp must not alter |velocity|"
+    i += 4
+  end
+  s.step!(3600.0) # stalled-clock scale; containment must hold again
+  i = 0
+  while i < w.data.length
+    assert w.data[i] >= r - 1e-9 && w.data[i] <= wmax + 1e-9, "serial x escaped after dt=3600"
+    assert w.data[i + 1] >= r - 1e-9 && w.data[i + 1] <= hmax + 1e-9, "serial y escaped after dt=3600"
+    i += 4
+  end
+
+  # Same input through a ractor worker: identical result, also inside.
+  w2 = controlled_world
+  w2.data[0, 4] = [50.0, 50.0, 100_000.0, 0.0]
+  w2.data[4, 4] = [50.0, 50.0, 0.0, -200_000.0]
+  w2.data[8, 4] = [50.0, 50.0, 600.0, -600.0]
+  w2.data[12, 4] = [50.0, 50.0, 1e9, 1e9]
+  rs = Bunnymark::Ractors.new(world: w2, workers: 1)
+  snaps = rs.step!(1.0)
+  rs.close
+  got = snaps[0][1]
+  got.each_with_index do |v, j|
+    bound_max = (j % 4).zero? ? wmax : hmax
+    assert v >= r - 1e-9 && v <= bound_max + 1e-9, "ractor field #{j} tunneled: #{v}" if j % 4 < 2
+    assert_in_delta v, serial_after[j], 1e-9, "ractor result differs from serial at #{j}"
+  end
+end
+
 puts
 if $failures.empty?
   puts "#{$passed} passed, 0 failed"

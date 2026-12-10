@@ -43,6 +43,13 @@ module Bunnymark
           y = hmax - (y - hmax)
           vy = -vy
         end
+        # One reflect step cannot undo an overshoot larger than the world span
+        # (speed * dt > width/height): clamp so containment holds for any dt.
+        # |velocity| is untouched, so normal-speed energy is unaffected.
+        x = r if x < r
+        x = wmax if x > wmax
+        y = r if y < r
+        y = hmax if y > hmax
         data[i] = x
         data[i + 1] = y
         data[i + 2] = vx
