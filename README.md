@@ -131,19 +131,30 @@ with `undefined symbol: FcInitLoadConfigAndFonts`, the missing piece is one of
 the dev packages above (classic culprit: expat's pkg-config file).
 
 ```sh
-ruby test/run.rb               # tests (11)
+ruby test/run.rb               # tests (42)
 ```
 
 ## Benchmarks
 
-32-core host, Ruby 4.1.0-preview2, 3 s runs, snapshot marshalling included:
+32-core host, Ruby 4.1.0-preview2, 3 s runs, snapshot marshalling included.
+Original measurements are from a quiet evening window (2026-12-09); on this
+shared box absolute numbers move 2-4x with co-tenant load, so prefer the
+dated re-measurements (ratios stay stable — and ractors mode stays *flatter*
+than serial under load):
 
-- 100k sprites: serial 9.1M updates/s → 8 ractors 38.2M → 32 ractors 67.8M
-- 500k sprites: serial 9.0M → 32 ractors 63.2M (7.7 ms p50 step — inside a
-  60 fps frame; serial needs 55 ms)
-- physics alone (no snapshot collect): 32 ractors reach 108M updates/s
+- 100k sprites (quiet window): serial 9.1M updates/s → 8 ractors 38.2M →
+  32 ractors 67.8M; 2026-12-10 night re-measure at 200k: 13x serial at 32
+  ractors, monotonic 1→32, no degradation point up to 32 workers
+- 500k sprites: 32 ractors 63.2M (7.7 ms p50 quiet / ~11-12 ms at night) —
+  inside a 60 fps frame; serial is far more load-sensitive
+- physics alone (no snapshot collect): 32 ractors reach 70-108M updates/s
+  depending on host state
+- 4M sprites: physics scales (73.7M updates/s at 32 workers, no-collect),
+  but per-frame snapshot collection at that size costs more than the physics
+  win and grows multi-GB RSS — collect at a lower rate than you simulate
 
-Full tables, p50/p95 latencies and the dispatch-tax analysis: BENCHMARKS.md.
+Full tables, big-N results, terminal-renderer cost and the dispatch-tax
+analysis: BENCHMARKS.md.
 
 ## License
 
