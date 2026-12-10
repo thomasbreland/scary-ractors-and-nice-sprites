@@ -888,6 +888,16 @@ end
 
 
 
+test "QA-B: render --out pointing at an existing file fails cleanly, no backtrace" do
+  Dir.mktmpdir do |tmp|
+    f = File.join(tmp, "afile")
+    File.write(f, "not a dir")
+    assert_clean_cli_failure("render --out <file>",
+                             ["render", "--out", f, "--sprites", "4", "--frames", "1", "--size", "64x48"],
+                             "--out")
+  end
+end
+
 # ---- CLI matrix ---------------------------------------------------------------
 
 test "QA-B: bench prints parseable rows with positive steps/s (collect and --no-collect, ractor and serial)" do
