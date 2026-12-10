@@ -50,8 +50,9 @@ alone can do, before any renderer ever asks for positions.
 
 ## QA re-measurement (2026-12-10 night, contended host) — worker sweep, 200k sprites
 
-Round-robin interleaved order, 3 rounds per config, median shown with the
-3-run min-max spread. Same host as above, night hours, llama.cpp actively
+Round-robin interleaved order, 3 rounds per config, median shown (the
+collect=true table also carries the 3-run min-max spread). Same host as
+above, night hours, llama.cpp actively
 serving; per-run `llama-server` CPU sampled around every run (0.4-0.6 cores,
 i.e. the residual instability below is NOT explained by the logged model
 server — suspect page/cache effects on light single-core loads).
@@ -127,7 +128,7 @@ Findings:
 
 200x60 grid, /dev/null output: 100k sprites p50 11.7 ms; 1M sprites
 p50 112.5 ms (p95 spikes ~350 ms, GC). 10x sprites -> 9.6x build time: O(n)
-at ~0.11 ms per 10k sprites. Expectation, previously undocumented: in
+at ~1.1 ms per 10k sprites. Expectation, previously undocumented: in
 `run --renderer terminal`, the renderer — not the sim — sets the frame budget
 once the count is large (at 1M sprites ~9 fps with r32 sim; the terminal grid
 draws a sample of what fits regardless).
