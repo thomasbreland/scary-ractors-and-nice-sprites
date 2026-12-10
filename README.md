@@ -11,7 +11,7 @@ times per frame, and the results must reach the renderer every single frame?*
 ```
 bin/bunnymark bench --mode serial  --sprites 100000 --seconds 5
 bin/bunnymark bench --mode ractors --ractors 8 --sprites 100000 --seconds 5
-bin/bunnymark run   --mode ractors --ractors 8 --sprites 20000   # interactive terminal
+bin/bunnymark run   --mode ractors --ractors 8 --sprites 20000   # interactive demo (gosu window when installed, terminal otherwise)
 bin/bunnymark render --sprites 5000 --frames 90 --out render/    # PNG frames (nice sprites)
 ```
 
@@ -27,14 +27,17 @@ the DragonRuby one that inspired it). See LICENSE for this repo's terms.
 ## Layout
 
 ```
-bin/bunnymark            CLI: bench | run | render
+bin/bunnymark            CLI: bench | run | render (`--help` for all flags)
 lib/bunnymark.rb         entry point
 lib/bunnymark/world.rb   sprite data, spawning, bounds, palettes
+lib/bunnymark/image.rb   pure-Ruby PNG reader (8-bit RGB/RGBA, no gems)
+lib/bunnymark/sprite_bank.rb  resolves --sprite / --sprites-dir per renderer
 lib/bunnymark/serial.rb  single-threaded update strategy (baseline)
 lib/bunnymark/ractors.rb N worker ractors owning sprite slices
 lib/bunnymark/metrics.rb frame-time sampling, FPS/throughput windows
 lib/bunnymark/render/terminal.rb  ANSI truecolor renderer (zero deps)
 lib/bunnymark/render/png.rb       pure-Ruby software rasterizer -> PNG
+lib/bunnymark/render/gosu.rb      optional window renderer (needs the gosu gem)
 lib/bunnymark/cli.rb     argument parsing + modes
 test/                    micro test harness (no gems, `ruby test/run.rb`)
 ```
@@ -69,9 +72,11 @@ overhead; large counts are where parallelism wins. `bench` prints the curve.
 ## Rendering
 
 - `run` (default `--renderer auto`) — realtime **Gosu window** when the gem is
-  installed: the whole sprite cloud at 60 fps; `q` quit, space pause, `+`/`-`
-  count. `gem install gosu` — on Linux that wants SDL3 and fontconfig with
-  their pkg-config files resolvable.
+  installed: the whole sprite cloud at 60 fps; `q`/Esc quit, space pause,
+  `+`/`-` count. On Linux `auto` also needs a display server
+  (`DISPLAY`/`WAYLAND_DISPLAY`); with none it says so and paints the terminal
+  grid instead. `gem install gosu` — on Linux that wants SDL3 and fontconfig
+  with their pkg-config files resolvable.
 - `run --renderer terminal` — zero-dependency ANSI truecolor fallback; works
   over SSH. The status bar reports the *simulated* count; the terminal draws
   what fits its grid.
