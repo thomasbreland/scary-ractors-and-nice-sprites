@@ -36,6 +36,46 @@ def speed(data, i)
   Math.sqrt(data[i + 2]**2 + data[i + 3]**2)
 end
 
+def assert_raises(klass)
+  yield
+  raise "expected #{klass}, but nothing was raised"
+rescue klass => e
+  raise "expected #{klass} with a message" if e.message.to_s.empty?
+  e
+end
+
+PNG_MAGIC = "\x89PNG\r\n\x1a\n".b
+
+def png_chunk(type, data)
+  d = data.b
+  [d.bytesize].pack("N") + type + d + [Zlib.crc32(type.b + d)].pack("N")
+end
+
+def png_ihdr(w, h, depth: 8, ct: 6, interlace: 0)
+  png_chunk("IHDR", [w, h].pack("NN") + [depth, ct, 0, 0, interlace].pack("C5"))
+end
+
+def png_idat(raw)
+  png_chunk("IDAT", Zlib::Deflate.deflate(raw))
+end
+
+PNG_IEND = png_chunk("IEND", "")
+
+def png_rgba_image(rows, filters, ct: 6)
+  w = rows[0].length / (ct == 6 ? 4 : 3)
+  raw = String.new(encoding: Encoding::BINARY)
+  rows.each_with_index { |row, i| raw << filters[i].chr << row.pack("C*") }
+  PNG_MAGIC + png_ihdr(w, rows.length, ct: ct) + png_idat(raw) + PNG_IEND
+end
+
+def png_avg_deltas(orig, prev, bpp)
+  (0...orig.length).map do |j|
+    left = j >= bpp ? orig[j - bpp] : 0
+    up = prev ? prev[j] : 0
+    (orig[j] - ((left + up) >> 1)) & 255
+  end
+end
+
 test "world spawns inside bounds with sane velocities" do
   w = Bunnymark::World.new(count: 200, seed: 42)
   assert w.count == 200
@@ -207,6 +247,35 @@ test "slices partition the pool exactly" do
   assert total == w.data.length, "slice total #{total} != #{w.data.length}"
   # slices are copies, not the original buffer
   slices.each { |s| refute_same w.data, s }
+end
+
+test "png reader decodes up (2) and average (3) scanline filters" do
+  row0 = [10, 20, 30, 200, 40, 50, 60, 255]
+  row1 = [70, 80, 90, 20, 100, 110, 120, 255]
+  # row 0 with filter 2 (up): previous row is all zeros, so the filter bytes
+  # are the row itself. Row 1 with filter 3 (average): predictor is
+  # (decoded_left + decoded_up) >> 1, computed per byte with bpp = 4.
+  raw = String.new(encoding: Encoding::BINARY)
+  raw << 2.chr << row0.pack("C*")
+  raw << 3.chr << png_avg_deltas(row1, row0, 4).pack("C*")
+  bytes = PNG_MAGIC + png_ihdr(2, 2) + png_idat(raw) + PNG_IEND
+  img = Bunnymark::Image.new(bytes)
+  assert img.width == 2 && img.height == 2
+  [row0[0, 4], row0[4, 4], row1[0, 4], row1[4, 4]].each_with_index do |exp, i|
+    got = img.rgba_at(i % 2, i / 2)
+    assert got == exp, "pixel #{i}: #{got.inspect} != #{exp.inspect}"
+  end
+end
+
+test "png reader decodes RGB color type 2 with sub filter and opaque alpha" do
+  # 2x1 RGB: second pixel encoded with filter 1 (sub) across 3-channel bpp.
+  row = [10, 20, 30, 5, 35, 30]
+  sub = row[0, 3] + (0..2).map { |i| (row[3 + i] - row[i]) & 255 }
+  raw = 1.chr.b + sub.pack("C*")
+  bytes = PNG_MAGIC + png_ihdr(2, 1, ct: 2) + png_idat(raw) + PNG_IEND
+  img = Bunnymark::Image.new(bytes)
+  assert img.rgba_at(0, 0) == [10, 20, 30, 255], "px0 #{img.rgba_at(0, 0).inspect}"
+  assert img.rgba_at(1, 0) == [5, 35, 30, 255], "px1 #{img.rgba_at(1, 0).inspect}"
 end
 
 puts
