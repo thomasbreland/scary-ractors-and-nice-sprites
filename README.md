@@ -163,6 +163,35 @@ than serial under load):
 Full tables, big-N results, terminal-renderer cost and the dispatch-tax
 analysis: BENCHMARKS.md.
 
+## Known limitations
+
+Honest edges of today's implementation, so nobody rediscovers them as bugs:
+
+- **Snapshot collection at 4M+ sprites is a memory wall, not a correctness
+  wall.** At that size `--collect` marshals ~128 MB of snapshot copies every
+  frame and RSS can balloon past 6 GB (major GC doesn't reclaim the churn fast
+  enough); on a smaller host this OOMs. Physics-only is the scalable path:
+  `bench --no-collect`, or collect at a much lower rate than you simulate.
+  Data: the QA re-measurement and Big-N sections of BENCHMARKS.md.
+- **The `--ractors 8` default is conservative on high-core hosts.** The
+  2026-12-10 sweep (BENCHMARKS.md) shows 16 workers the stability sweet spot
+  on a noisy box and 32 workers reaching ~2.2x the throughput of 8 at 200k
+  sprites (19.4M → 41.7M updates/s). Defaulting to 8 is a deliberate design
+  call — fast startup, laptop-friendly — not an oversight. Pass `--ractors`
+  explicitly on big machines.
+- **Custom sprites have two latent rough edges** (found in QA-B): sprite
+  scaling uses the image *width* for both axes, so non-square sprites render
+  squashed to a square footprint; and `Render::Png` resets its RGB buffer but
+  not its alpha buffer between `render` calls, so reusing one instance across
+  frames and then calling `to_png_bytes(alpha: true)` yields stale accumulated
+  alpha. The `render` command itself is unaffected (it writes RGB-only PNGs).
+- **Gosu can throttle to a few fps on headless / monitorless X** (e.g. some
+  virtual displays with no real GL compositing). Environmental, not a sim
+  bug — use a real display or `--renderer terminal`.
+- **The pure-Ruby PNG reader is 8-bit non-interlaced RGB/RGBA only.** Palette,
+  16-bit, and interlaced files raise a clean `ArgumentError` — by design, to
+  keep the reader small and gem-free.
+
 ## License
 
 MIT — see LICENSE. Bunnymark-the-concept credit goes to its original authors;
