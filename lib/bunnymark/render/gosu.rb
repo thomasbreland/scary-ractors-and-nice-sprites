@@ -2,6 +2,7 @@
 
 require "gosu"
 require "tmpdir"
+require_relative "../metrics"
 require_relative "../world"
 require_relative "png"
 
@@ -44,6 +45,8 @@ module Bunnymark
 
       attr_accessor :world, :strategy, :images
       attr_writer :on_count_change
+      # What the status line currently shows — exposed for tests.
+      attr_reader :last_fps, :last_sim_ms
 
       def initialize(world:, strategy:, images:, fps: 60, max_frames: nil, bank: nil)
         super(world.width.to_i, world.height.to_i, false)
@@ -57,8 +60,15 @@ module Bunnymark
         @paused = false
         @frames = 0
         @last = now_s
+        @last_frame = now_s
         @snapshots = []
-        @step_ms = 0.0
+        # Rolling windows: frame periods (the real on-screen rate, engine
+        # pacing included) and sim-step durations (reported as a median so
+        # the status text stops jittering with single-frame noise).
+        @frame_metrics = Metrics.new
+        @step_metrics = Metrics.new
+        @last_fps = 0.0
+        @last_sim_ms = 0.0
         @font = ::Gosu::Font.new(18)
         @key_was = {}
         @on_count_change = nil
@@ -72,10 +82,18 @@ module Bunnymark
 
         handle_keys
 
+        # Real frame period: update-to-update, so vsync and engine pacing are
+        # part of the measurement. The first interval spans window setup and
+        # is not a frame, so it is skipped.
+        @frame_metrics.sample(t - @last_frame) if @frames > 0
+        @last_frame = t
+        @last_fps = @frame_metrics.fps
+
         unless @paused
           t0 = now_s
           @snapshots = @strategy.step!(dt, collect: true)
-          @step_ms = (now_s - t0) * 1000
+          @step_metrics.sample(now_s - t0)
+          @last_sim_ms = @step_metrics.p50 * 1000
         end
 
         @frames += 1
@@ -102,16 +120,18 @@ module Bunnymark
             i += 4
           end
         end
-        fps = @step_ms.positive? ? 1000.0 / @step_ms : 0.0
         status = format("%d sprites · sim %.1f ms/step (%.0f fps)%s",
-                        @world.count, @step_ms, fps, @paused ? " · PAUSED" : "")
+                        @world.count, @last_sim_ms, @last_fps, @paused ? " · PAUSED" : "")
         @font.draw_text(status, 10, 8, 10)
       end
 
       private
 
       def now_s
-        ::Gosu.milliseconds / 1000.0
+        # Sub-millisecond resolution: Gosu.milliseconds is whole ms, which
+        # quantized fast sim steps to 0 and made the status bar report
+        # absurd or zero rates.
+        Process.clock_gettime(Process::CLOCK_MONOTONIC)
       end
 
       def edge?(key)
