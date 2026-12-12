@@ -329,16 +329,14 @@ module Bunnymark
           last = t
           dt = 1.0 / 20 if dt > 1.0 / 20 # cap after stalls
 
+          drew = false
           unless paused
-            t0 = now
             snaps = strat.step!(dt, collect: true)
             status = format(" bunnymark | %d sprites | %s x%d | %.1f fps | %.3g updates/s | q quit, space pause, +/- count",
                             world.count, @opts[:mode], @opts[:mode] == "ractors" ? ractor_count : 1,
                             metrics.fps, metrics.updates_per_second(world.count))
             renderer.write(renderer.build_frame(snaps, world, status))
-            # Sample the FULL frame (sim + render), not just the sim step —
-            # this is the bunnymark-style frame rate.
-            metrics.sample(now - t0)
+            drew = true
           end
 
           # input
@@ -348,6 +346,7 @@ module Bunnymark
               return 0
             when " ".ord
               paused = !paused
+              metrics.reset! unless paused # resume with a fresh window
             when "+".ord, "=".ord
               count = [ (count * 1.2).to_i, MAX_SPRITES ].min
               rebuild!(count, strat) { |w, s| world = w; strat = s }
@@ -364,6 +363,13 @@ module Bunnymark
           budget = 1.0 / @opts[:fps]
           elapsed = now - t
           sleep(budget - elapsed) if elapsed < budget
+
+          # Sample the FULL frame period — sim + render + input + pacing — so
+          # the status shows the rate actually being displayed. Sampling only
+          # the work time would report a ceiling many times the paced frame
+          # rate on any machine faster than --fps. Paused frames draw nothing,
+          # so they are not sampled (the window freezes like the screen does).
+          metrics.sample(now - t) if drew
         end
       ensure
         cleanup.call

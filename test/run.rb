@@ -1083,6 +1083,108 @@ test "QA-B: --sprite and --sprites-dir flow through render end-to-end (subproces
   end
 end
 
+# Wait for a spawned probe with a deadline; returns Process::Status.
+def wait_with_deadline(pid, timeout: 90, label: "probe")
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+  loop do
+    done = Process.waitpid2(pid, Process::WNOHANG)
+    return done.last if done
+    if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+      begin
+        Process.kill("KILL", pid)
+      rescue Errno::ESRCH
+      end
+      Process.waitpid2(pid)
+      raise "#{label}: timed out after #{timeout}s"
+    end
+    sleep 0.05
+  end
+end
+
+test "run-mode status fps is the real frame rate, not the work-time ceiling" do
+  require "rbconfig"
+  frames = 120
+  out_f = Tempfile.new("fps-run-out")
+  err_f = Tempfile.new("fps-run-err")
+  begin
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    pid = Process.spawn({ "DISPLAY" => nil }, RbConfig.ruby,
+                        File.expand_path("../bin/bunnymark", __dir__),
+                        "run", "--mode", "serial", "--sprites", "200",
+                        "--size", "320x240", "--fps", "60", "--frames", frames.to_s,
+                        "--renderer", "terminal", out: out_f.path, err: err_f.path, in: File::NULL)
+    st = wait_with_deadline(pid, label: "fps-run")
+    wall = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+    raise "run failed rc=#{st.exitstatus}: #{File.read(err_f.path)[0, 200]}" unless st.success?
+    out_f.rewind
+    shown = out_f.read.scan(/(\d+(?:\.\d+)?) fps/).flatten.map(&:to_f).last
+    raise "no fps figure in status output" if shown.nil?
+    actual = frames / wall
+    ratio = shown / actual
+    # Loose 0.5x-2x band: the fix makes the status a windowed measurement of
+    # this same loop, so load moves both together; the old work-only sampling
+    # read ~25x high on a machine faster than --fps and fails this hard.
+    raise "status shows #{shown.round(1)} fps but wall clock says #{actual.round(1)} fps" unless
+      ratio.between?(0.5, 2.0)
+  ensure
+    out_f.close!
+    err_f.close!
+  end
+end
+
+test "gosu window fps is the real frame rate, not 1000/last-step" do
+  require "rbconfig"
+  have_gosu = system(RbConfig.ruby, "-e", "require 'gosu'", out: File::NULL, err: File::NULL)
+  unless have_gosu
+    puts "     (skipped: gosu gem not installed)"
+  else
+    # Drive the window's update loop headless at a known 60 Hz pace and
+    # compare the status figure against the wall clock. The old status was
+    # 1000/last-step-ms on a whole-millisecond clock: sub-ms steps read as
+    # "0 fps" and fast steps as absurd rates (probed: 1000 claimed vs 60 real).
+    script = <<~'PROBE'
+      root = ARGV[0]
+      $LOAD_PATH.unshift File.join(root, "lib")
+      require "bunnymark"
+      require "bunnymark/render/gosu"
+      mono = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+      w = Bunnymark::World.new(count: 200, width: 160, height: 120, seed: 1)
+      s = Bunnymark::Serial.new(world: w)
+      win = Bunnymark::Render::BunnyWindow.new(world: w, strategy: s, images: [], fps: 60)
+      frames = 90
+      t_start = mono.call
+      frames.times do |i|
+        win.update
+        target = t_start + (i + 1) * (1.0 / 60)
+        rest = target - mono.call
+        sleep(rest) if rest > 0
+      end
+      actual = frames / (mono.call - t_start)
+      puts format("actual=%.2f shown=%.2f", actual, win.last_fps)
+      s.close
+    PROBE
+    out_f = Tempfile.new("fps-gx-out")
+    err_f = Tempfile.new("fps-gx-err")
+    begin
+      pid = Process.spawn({ "DISPLAY" => nil, "WAYLAND_DISPLAY" => nil }, RbConfig.ruby,
+                          "-e", script, File.expand_path("..", __dir__),
+                          out: out_f.path, err: err_f.path, in: File::NULL)
+      st = wait_with_deadline(pid, timeout: 60, label: "fps-gx")
+      raise "gosu fps probe failed rc=#{st.exitstatus}: #{File.read(err_f.path)[0, 200]}" unless st.success?
+      out_f.rewind
+      m = out_f.read.match(/actual=([\d.]+) shown=([\d.]+)/)
+      raise "no figures in probe output" unless m
+      actual = m[1].to_f
+      shown = m[2].to_f
+      raise "probe did not pace near 60 fps: actual=#{actual}" unless actual.between?(45.0, 75.0)
+      ratio = shown / actual
+      raise "window shows #{shown} fps but real rate is #{actual}" unless ratio.between?(0.5, 2.0)
+    ensure
+      out_f.close!
+      err_f.close!
+    end
+  end
+end
 
 puts
 if $failures.empty?
